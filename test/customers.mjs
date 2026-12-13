@@ -110,11 +110,24 @@ function makeDB(seed = {}) {
     }
 
     // otp_codes — the package's own SQL
+    // 0.6 adds otp_codes.pending_password_hash lazily on first upsert. The
+    // real D1 answers "duplicate column" once it exists; the package tolerates
+    // that, so the fake can simply accept it.
+    if (s.startsWith("ALTER TABLE otp_codes ADD COLUMN pending_password_hash")) {
+      return { meta: { changes: 0 } };
+    }
     if (s.startsWith("INSERT INTO otp_codes")) {
-      const [email, hash, exp, created] = a;
+      // 0.6 binds (email, hash, exp, now, pending, now) and keeps the attempt
+      // count across a re-issue while the previous code is still live.
+      const [email, hash, exp, created, pending = null, nowS = created] = a;
       const e = db.otp_codes.find((x) => lc(x.email) === lc(email));
-      if (e) { e.code_hash = hash; e.expires_at = exp; e.attempts = 0; e.created_at = created; }
-      else db.otp_codes.push({ email, code_hash: hash, expires_at: exp, attempts: 0, created_at: created });
+      if (e) {
+        e.attempts = e.expires_at > nowS ? e.attempts : 0;
+        e.code_hash = hash; e.expires_at = exp; e.created_at = created;
+        e.pending_password_hash = pending;
+      } else {
+        db.otp_codes.push({ email, code_hash: hash, expires_at: exp, attempts: 0, created_at: created, pending_password_hash: pending });
+      }
       return { meta: { changes: 1 } };
     }
     if (s.startsWith("SELECT ") && s.includes("FROM otp_codes WHERE email = ?")) {
