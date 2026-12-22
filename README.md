@@ -190,6 +190,14 @@ hidden banner leaves the nav flush rather than floating above a transparent gap.
 smaller sizes, that every real control meets a 44px touch target, and that arriving
 at `/#cart` opens the drawer. Every defect it guards was invisible on a desktop.
 
+**Typing and tabbing on the storefront, in Chromium and WebKit**
+(`test/browser/storefront-input.mjs`) — that the "what to print" field keeps every
+character typed into it, in the cart drawer and in checkout (it once kept one: each
+keystroke redrew the field it was typed in); that the account copy of the cart is
+sent when the field is left rather than per keystroke; that the "Other" filter chip
+shows the uncategorised products it counts; that the logo scrolls to the top; and
+that the closed cart drawer and lightbox are out of the tab order.
+
 **Deploys are not run from CI.** Cloudflare Workers Builds deploys `main` on
 push; branches produce an unpromoted preview version. **Migrations are never run
 by the deploy** — apply them yourself with `npm run db:migrate:remote`.

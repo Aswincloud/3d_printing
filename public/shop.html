@@ -48,7 +48,7 @@
     <h1>Dashboard</h1>
     <p class="signin-sub">Sign in with an owner account to manage products and orders.</p>
     <div class="signin-providers" id="signinProviders"></div>
-    <div class="admin-alert admin-alert-err" id="signinError" hidden></div>
+    <div class="admin-alert admin-alert-err" id="signinError" role="alert" hidden></div>
   </div>
 </section>
 
@@ -75,8 +75,8 @@
             aria-selected="false" data-panel="activityPanel">Shoppers <span class="tab-badge" id="activityBadge" hidden></span></button>
   </div>
 
-  <div class="admin-alert admin-alert-err" id="adminError" hidden></div>
-  <div class="admin-alert admin-alert-ok" id="adminOk" hidden></div>
+  <div class="admin-alert admin-alert-err" id="adminError" role="alert" hidden></div>
+  <div class="admin-alert admin-alert-ok" id="adminOk" role="status" hidden></div>
 
   <!-- Orders -->
   <section class="admin-panel" id="ordersPanel">

@@ -139,3 +139,6 @@ jobs:
           # The dashboard builds a keychain order's .3mf in the browser and
           # downloads it (split lines as several files) — Chromium and WebKit.
           npm run test:print
+          # Typing in the "what to print" field (it used to keep one character),
+          # the Other filter chip, the logo link, and nothing hidden in the tab order.
+          npm run test:storefront

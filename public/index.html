@@ -334,7 +334,7 @@
      quantities, so a stale localStorage cart can't carry a stale price. The
      server recomputes the real total at checkout regardless. -->
 <div class="cart-overlay" id="cartOverlay" hidden></div>
-<aside class="cart-drawer" id="cartDrawer" aria-label="Shopping cart" aria-hidden="true">
+<aside class="cart-drawer" id="cartDrawer" aria-label="Shopping cart" aria-hidden="true" inert>
   <div class="cart-head">
     <h3 id="drawerTitle">Your Cart</h3>
     <button class="cart-close" id="cartClose" type="button" aria-label="Close cart">✕</button>
@@ -419,7 +419,7 @@
       </div>
     </form>
 
-    <div class="co-error" id="siError" hidden></div>
+    <div class="co-error" id="siError" role="alert" hidden></div>
   </div>
 </div>
 
@@ -450,7 +450,7 @@
         <button type="button" class="btn-secondary co-promo-apply" id="coPromoApply">Apply</button>
       </div>
       <span class="field-error" id="co_promoError"></span>
-      <span class="co-promo-ok" id="coPromoOk" hidden></span>
+      <span class="co-promo-ok" id="coPromoOk" role="status" hidden></span>
     </div>
 
     <div class="co-field">
@@ -515,7 +515,7 @@
       <textarea id="coNotes" name="co_notes" rows="2" placeholder="Colour preference, deadline, anything else"></textarea>
     </div>
 
-    <div class="co-error" id="coError" hidden></div>
+    <div class="co-error" id="coError" role="alert" hidden></div>
 
     <p class="pz-note" id="coPzNote" role="status" hidden></p>
     <button type="submit" class="btn-primary co-submit" id="coSubmit">
@@ -584,8 +584,8 @@
       <span>Send me offers on WhatsApp</span>
     </label>
 
-    <div class="co-error" id="settingsError" hidden></div>
-    <span class="co-promo-ok" id="settingsOk" hidden></span>
+    <div class="co-error" id="settingsError" role="alert" hidden></div>
+    <span class="co-promo-ok" id="settingsOk" role="status" hidden></span>
 
     <button type="submit" class="btn-primary co-submit" id="settingsSave">
       <span id="settingsSaveLabel">Save details</span>
@@ -610,11 +610,11 @@
 </div>
 
 <!-- ===== LIGHTBOX ===== -->
-<div class="lightbox" id="lightbox">
-  <button class="lightbox-close" id="lightboxClose">✕</button>
-  <button class="lightbox-nav lightbox-prev" id="lightboxPrev">&#8592;</button>
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Product photo" inert>
+  <button class="lightbox-close" id="lightboxClose" type="button" aria-label="Close">✕</button>
+  <button class="lightbox-nav lightbox-prev" id="lightboxPrev" type="button" aria-label="Previous photo">&#8592;</button>
   <img class="lightbox-img" id="lightboxImg" src="" alt="3D print" />
-  <button class="lightbox-nav lightbox-next" id="lightboxNext">&#8594;</button>
+  <button class="lightbox-nav lightbox-next" id="lightboxNext" type="button" aria-label="Next photo">&#8594;</button>
   <!-- Every photo here is a listed product now (the gallery of unpriced pieces was
        removed), so the lightbox can sell rather than only invite a quote. Price,
        Add to cart and Buy now are filled in by main.js from the open product;
