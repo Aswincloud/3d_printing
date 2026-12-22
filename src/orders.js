@@ -515,14 +515,36 @@ async function handleQuotePaid(env, ctx, evt) {
     throw e;
   }
 
-  const order = await env.DB.prepare(`SELECT * FROM orders WHERE id = ?`).bind(orderId).first();
-  const { results: items } = await env.DB.prepare(
-    `SELECT name, price_paise, qty, personalisation, design_id FROM order_items WHERE order_id = ? ORDER BY pos`
-  ).bind(orderId).all();
+  // The order exists from here on, so a retry of this webhook stops at
+  // `quote.order_id` above. Nothing below may throw, or the customer's
+  // confirmation and the invoice would be lost for good — so if reading the rows
+  // back fails, notify from the values that were just written instead.
+  let order = null;
+  let items = null;
+  try {
+    order = await env.DB.prepare(`SELECT * FROM orders WHERE id = ?`).bind(orderId).first();
+    ({ results: items } = await env.DB.prepare(
+      `SELECT name, price_paise, qty, personalisation, design_id FROM order_items WHERE order_id = ? ORDER BY pos`
+    ).bind(orderId).all());
+  } catch (e) {
+    console.error("could not re-read the quotation order; notifying from memory", orderReceipt, e?.message || e);
+  }
+  order = order || {
+    id: orderId, receipt: orderReceipt, status: "paid", currency: "INR", delivery: "ship",
+    rzp_order_id: rzpOrder.id || payment.order_id || null, rzp_payment_id: payment.id || null,
+    subtotal_paise: paid, shipping_paise: 0, discount_paise: 0, total_paise: paid,
+    cust_name: quote.cust_name, cust_email: quote.cust_email, cust_phone: quote.cust_phone,
+    addr_line: "", addr_city: "", addr_state: "", addr_pin: "",
+    notes: `Quotation ${quote.receipt}`, created_at: t, paid_at: t, pay_token: payToken,
+  };
+  items = items || [{
+    name: `Custom print — ${quote.receipt}`, price_paise: paid, qty: 1,
+    personalisation: String(quote.description || "").slice(0, 500), design_id: "",
+  }];
 
   // The same notification path a normal paid order takes, so a quotation sale is
   // not a second class of order with its own half-built plumbing.
-  notifyPaid(env, ctx, order, items || []);
+  notifyPaid(env, ctx, order, items);
 }
 
 // Money arrived and nothing was created for it. That is the one webhook outcome
@@ -595,6 +617,15 @@ async function handleOrderPaid(env, ctx, evt) {
     return;
   }
 
+  // Read the lines BEFORE claiming the payment. Once the UPDATE below has moved
+  // the order to paid, a retry of this webhook stops at "already paid" — so
+  // anything that can fail after it is never attempted again, and a D1 hiccup on
+  // this read used to mean a paid order with no confirmation email and no
+  // invoice. Failing here instead leaves the order pending and the retry whole.
+  const { results: items } = await env.DB.prepare(
+    `SELECT name, price_paise, qty, personalisation, design_id FROM order_items WHERE order_id = ? ORDER BY pos`
+  ).bind(order.id).all();
+
   // Guard against a second transition even if the event id changed: only move
   // out of 'pending', and only send email if this UPDATE actually changed a row.
   const upd = await env.DB.prepare(
@@ -646,18 +677,22 @@ async function handleOrderPaid(env, ctx, evt) {
   // this — and recordRedemption is independently idempotent via the UNIQUE index
   // on coupon_redemptions(order_id), because relying on one guard for money is
   // one guard too few.
+  //
+  // Caught, for the reason given at the top: the order IS paid by now, so a
+  // failure here must not throw past the confirmation email and the invoice. A
+  // missed count is logged with what is needed to put it right by hand.
   if (order.coupon_code) {
-    await recordRedemption(env, {
-      couponCode: order.coupon_code,
-      orderId: order.id,
-      email: order.cust_email,
-      userId: order.user_id,
-    });
+    try {
+      await recordRedemption(env, {
+        couponCode: order.coupon_code,
+        orderId: order.id,
+        email: order.cust_email,
+        userId: order.user_id,
+      });
+    } catch (e) {
+      console.error("coupon redemption not recorded", order.receipt, order.coupon_code, e?.message || e);
+    }
   }
-
-  const { results: items } = await env.DB.prepare(
-    `SELECT name, price_paise, qty, personalisation, design_id FROM order_items WHERE order_id = ? ORDER BY pos`
-  ).bind(order.id).all();
 
   const paid = { ...order, status: "paid", rzp_payment_id: payment.id || order.rzp_payment_id };
   notifyPaid(env, ctx, paid, items || []);

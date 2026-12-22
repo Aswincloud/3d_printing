@@ -933,6 +933,58 @@ section("webhook — a payment on a cancelled order is kept and the owner is tol
   ok("an order cancelled AFTER it was paid raises no alarm", calls.resend.length === 0, String(calls.resend.length));
 }
 
+// Once the order is marked paid, a retry stops at "already paid". So whatever
+// can fail must fail BEFORE that, and nothing after it may throw — otherwise a
+// paid order is left with no confirmation email and no invoice, permanently.
+const failOnce = (env, pattern) => {
+  const realPrepare = env.DB.prepare.bind(env.DB);
+  let failed = false;
+  env.DB.prepare = (sql) => {
+    if (!failed && pattern.test(sql)) {
+      failed = true;
+      const boom = async () => { throw new Error("D1 hiccup"); };
+      return { bind() { return this; }, run: boom, all: boom, first: boom };
+    }
+    return realPrepare(sql);
+  };
+  return () => failed;
+};
+
+section("webhook — a failed read of the order's lines does not strand a paid order");
+{
+  const { env, calls, raw, sig } = await seedPaidOrder();
+  const tripped = failOnce(env, /FROM order_items WHERE order_id = \?/);
+  const c1 = makeCtx();
+  let threw = false;
+  try { await razorpayWebhook(webhookReq(raw, sig, "evt_items"), env, c1); } catch { threw = true; }
+  await settle(c1);
+  ok("the read failed and the delivery failed with it", tripped() && threw);
+  ok("the order was NOT marked paid without its notifications", env.DB._db.orders[0].status === "pending");
+  ok("nothing was sent yet", calls.resend.length === 0 && calls.invoicer.length === 0);
+
+  const c2 = makeCtx();
+  await razorpayWebhook(webhookReq(raw, sig, "evt_items"), env, c2);
+  await settle(c2);
+  ok("the retry marks it paid", env.DB._db.orders[0].status === "paid");
+  ok("…and sends both emails", calls.resend.length === 2, String(calls.resend.length));
+  ok("…and raises the invoice once", calls.invoicer.length === 1, String(calls.invoicer.length));
+}
+
+section("webhook — a failed coupon count does not cost the customer their confirmation");
+{
+  const { env, calls, raw, sig } = await seedPaidOrder();
+  env.DB._db.orders[0].coupon_code = "CHAT-ABC123";
+  const tripped = failOnce(env, /FROM coupons WHERE code = \?/);
+  const ctx = makeCtx();
+  const res = await razorpayWebhook(webhookReq(raw, sig, "evt_coupon"), env, ctx);
+  await settle(ctx);
+  ok("the count failed", tripped());
+  ok("the webhook still answers 200", res.status === 200, String(res.status));
+  ok("the order is paid", env.DB._db.orders[0].status === "paid");
+  ok("both emails still go out", calls.resend.length === 2, String(calls.resend.length));
+  ok("the invoice is still raised", calls.invoicer.length === 1, String(calls.invoicer.length));
+}
+
 section("webhook — payment.failed does not kill the order");
 {
   const { env, order } = await seedPaidOrder();
@@ -1148,6 +1200,26 @@ section("payment_link.paid — a failed order write releases the claim");
   // The SAME event id: that is what a Razorpay retry carries.
   await razorpayWebhook(webhookReq(raw, sig, "evt_pl_fail1"), env, c2); await settle(c2);
   ok("the retry converts the quote", env.DB._db.orders.length === 1 && env.DB._db.quotes[0].status === "paid");
+}
+
+section("payment_link.paid — failing to read the new order back still notifies");
+{
+  const env = ENV(); const calls = stubFetch();
+  env.DB._db.quotes.push({ ...QUOTE_ROW });
+  const raw = linkPaidBody();
+  const sig = await hmacHex(raw, WEBHOOK_SECRET);
+  const tripped = failOnce(env, /SELECT \* FROM orders WHERE id = \?/);
+  const ctx = makeCtx();
+  const res = await razorpayWebhook(webhookReq(raw, sig, "evt_pl_reread"), env, ctx);
+  await settle(ctx);
+  ok("the read-back failed", tripped());
+  ok("200 — the order exists, so a retry could do nothing more", res.status === 200, String(res.status));
+  ok("the order was written", env.DB._db.orders.length === 1 && env.DB._db.orders[0].status === "paid");
+  const to = calls.resend.map((e) => e.to[0]).sort();
+  ok("the customer and the owner are still emailed", to.includes("priya@example.com") && to.includes("owner@example.com"), JSON.stringify(to));
+  const cust = calls.resend.find((e) => e.to[0] === "priya@example.com");
+  ok("with the real receipt", Boolean(cust) && cust.html.includes(env.DB._db.orders[0].receipt));
+  ok("the invoice is still raised", calls.invoicer.length === 1, String(calls.invoicer.length));
 }
 
 section("payment_link.paid — an unknown reference is refused quietly");
