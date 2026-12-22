@@ -418,10 +418,9 @@ function orderCard(o) {
         `or enter a smaller rupee amount for a partial refund.\n\nType REFUND to confirm:`
       );
       if (typed === null) return;
-      const parts = typed.trim().split(/\s+/);
-      if (!parts.includes('REFUND')) { flash('Refund cancelled — confirmation not typed.', true); return; }
-      const amount = parts.find((x) => /^[\d.]+$/.test(x));
-      const body = amount ? { amount_paise: Math.round(Number(amount) * 100) } : {};
+      const entry = parseRefundEntry(typed);
+      if (entry.error) { flash(entry.error, true); return; }
+      const body = entry.amount_paise === null ? {} : { amount_paise: entry.amount_paise };
       const out = await api(`/api/admin/orders/${o.id}/refund`, {
         method: 'POST', body: JSON.stringify(body),
       });
@@ -1431,6 +1430,33 @@ function productRow(p) {
   row.appendChild(panel);
   row.appendChild(photos);
   return row;
+}
+
+/* ── refund prompt ─────────────────────────────────────────────── */
+// What was typed into the refund prompt → { amount_paise } (null = the full
+// amount) or { error }.
+//
+// The amount used to be "the first word made only of digits and dots". So
+// "REFUND ₹200", "REFUND 1,200" and "REFUND Rs200" contained no such word, the
+// amount was taken as absent — and absent means a FULL refund. Now anything typed
+// beside REFUND must read as a rupee amount, or nothing is refunded at all.
+function parseRefundEntry(typed) {
+  const words = String(typed || '').trim().split(/\s+/).filter(Boolean);
+  if (!words.includes('REFUND')) return { error: 'Refund cancelled — confirmation not typed.' };
+  const rest = words.filter((w) => w !== 'REFUND').join(' ');
+  if (!rest) return { amount_paise: null };
+  // "₹1,200", "Rs. 1200", "1200/-", "INR 1200.50"
+  let num = rest.split(',').join('');
+  const lower = num.toLowerCase();
+  for (const prefix of ['₹', 'inr', 'rs.', 'rs']) {
+    if (lower.startsWith(prefix)) { num = num.slice(prefix.length).trim(); break; }
+  }
+  if (num.endsWith('/-')) num = num.slice(0, -2);
+  const paise = /^\d+(\.\d{1,2})?$/.test(num) ? Math.round(Number(num) * 100) : 0;
+  if (!(paise > 0)) {
+    return { error: `Nothing refunded — "${rest}" isn't an amount. Type REFUND alone for the full amount, or REFUND 200 for ₹200.` };
+  }
+  return { amount_paise: paise };
 }
 
 /* ── product photos ────────────────────────────────────────────── */

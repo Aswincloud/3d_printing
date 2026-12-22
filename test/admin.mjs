@@ -2195,5 +2195,35 @@ section("single update — the personalisation prompt");
      w.text.includes("price missing") && !/NaN/.test(w.text), w.text);
 }
 
+// The dashboard's refund prompt. A missing amount means a FULL refund, so an
+// amount that was typed but not understood must never be read as missing.
+section("dashboard — the refund prompt never turns a typed amount into a full refund");
+{
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../public/assets/js/admin.js", import.meta.url), "utf8");
+  const start = src.indexOf("function parseRefundEntry(");
+  const end = src.indexOf("\n}\n", start);
+  ok("parseRefundEntry is in admin.js", start > 0 && end > start);
+  const parse = new Function(src.slice(start, end + 2) + "; return parseRefundEntry;")();
+
+  ok("REFUND alone is the full amount", parse("REFUND").amount_paise === null && !parse("REFUND").error);
+  for (const [typed, paise] of [
+    ["REFUND 200", 20000], ["200 REFUND", 20000], ["REFUND 199.50", 19950],
+    ["REFUND ₹200", 20000], ["REFUND 1,200", 120000], ["REFUND Rs200", 20000],
+    ["REFUND Rs. 1,200", 120000], ["REFUND 200/-", 20000], ["REFUND INR 200", 20000],
+  ]) {
+    const r = parse(typed);
+    ok(`"${typed}" → ₹${paise / 100}`, r.amount_paise === paise && !r.error, JSON.stringify(r));
+  }
+  for (const typed of ["REFUND half", "REFUND 200 300", "REFUND -200", "REFUND 0", "REFUND 2.5.1", "REFUND 200rs please"]) {
+    const r = parse(typed);
+    ok(`"${typed}" refunds nothing`, Boolean(r.error) && r.amount_paise === undefined, JSON.stringify(r));
+  }
+  for (const typed of ["", "refund", "200", "yes"]) {
+    ok(`"${typed}" is not a confirmation`, Boolean(parse(typed).error));
+  }
+  ok("the prompt uses it", /const entry = parseRefundEntry\(typed\)/.test(src));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
