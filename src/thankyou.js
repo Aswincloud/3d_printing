@@ -22,7 +22,7 @@ export async function thankYouPage(env, url) {
   if (!TOKEN_RE.test(token)) return page("Thank you", `<h1>Thank you</h1><p>Your order details are in your email. <a href="/">Back to the shop</a></p>`);
 
   const o = await env.DB.prepare(
-    `SELECT id, receipt, status, total_paise, shipping_paise, discount_paise, coupon_code, cust_name, rzp_payment_id
+    `SELECT id, receipt, status, total_paise, shipping_paise, discount_paise, coupon_code, cust_name, rzp_payment_id, paid_at
        FROM orders WHERE pay_token = ?`).bind(token).first();
   if (!o) return page("Thank you", `<h1>Thank you</h1><p>Your order details are in your email. <a href="/">Back to the shop</a></p>`);
 
@@ -38,6 +38,27 @@ export async function thankYouPage(env, url) {
   // just-verified payment (rzp_payment_id recorded by verifyOrderHandler) reads as
   // received too. An order with neither was never paid: no thank-you for that.
   const received = PAID.has(o.status) || (o.status === "pending" && o.rzp_payment_id);
+  // A closed order. Two cases, and neither may offer "Complete payment" — the
+  // pay link for a cancelled order only says no payment is due.
+  if (o.status === "cancelled" || o.status === "failed") {
+    // Paid AFTER it was closed (the order was cancelled while the payment
+    // window was still open): the money did arrive, so say so plainly. The owner
+    // is alerted by the webhook; this is the customer's half of that.
+    if (o.rzp_payment_id && !o.paid_at) {
+      return page(`Order ${o.receipt}`, `<h1>We received your payment</h1>
+        <p>Order <strong>${esc(o.receipt)}</strong> had already been closed when your payment came through, so it has not been confirmed automatically.</p>
+        <p>You don't need to pay again. We'll contact you to confirm the order or refund you in full. Payment reference: <strong>${esc(o.rzp_payment_id)}</strong>.</p>
+        <p><a href="/contact">Contact us</a> · <a href="/">Back to the shop</a></p>`);
+    }
+    return page(`Order ${o.receipt}`, `<h1>Payment not completed</h1>
+      <p>Order <strong>${esc(o.receipt)}</strong> was cancelled, so no payment is due.</p>
+      <p><a href="/#shop">Back to the shop</a></p>`);
+  }
+  if (o.status === "refunded") {
+    return page(`Order ${o.receipt}`, `<h1>Order refunded</h1>
+      <p>Order <strong>${esc(o.receipt)}</strong> was refunded.</p>
+      <p><a href="/#shop">Back to the shop</a></p>`);
+  }
   if (!received) {
     return page(`Order ${o.receipt}`, `<h1>Payment not completed</h1>
       <p>Order <strong>${esc(o.receipt)}</strong> hasn't been paid yet.</p>
