@@ -390,8 +390,8 @@ export async function razorpayWebhook(request, env, ctx) {
     // then throws — a D1 hiccup on the paid UPDATE, say — this request answers
     // 500 and Razorpay retries with the SAME event id, which the check above
     // would answer "duplicate" forever: the payment would never be marked paid.
-    // So forget the event and let the retry run it. Both handlers are safe to
-    // run again (`AND status = 'pending'`, `AND order_id IS NULL`).
+    // So forget the event and let the retry run it. Neither handler can apply a
+    // payment twice (`AND status = 'pending'`, `AND order_id IS NULL`).
     if (eventId) {
       await env.DB.prepare(`DELETE FROM webhook_events WHERE event_id = ?`)
         .bind(eventId).run()
@@ -609,17 +609,23 @@ async function handleOrderPaid(env, ctx, evt) {
     // and the payment then went through. That is money received with nothing in
     // the shop saying so, so the payment id is kept and the owner is told.
     const cur = await env.DB.prepare(
-      `SELECT status, rzp_payment_id FROM orders WHERE id = ?`
+      `SELECT status, paid_at FROM orders WHERE id = ?`
     ).bind(order.id).first();
-    if (cur && ["cancelled", "failed"].includes(cur.status)
-        && payment.id && cur.rzp_payment_id !== payment.id) {
-      // The conditional write is also the claim: a redelivery finds the id
-      // already stored and does not alert twice.
-      const kept = await env.DB.prepare(
-        `UPDATE orders SET rzp_payment_id = ? WHERE id = ? AND status = ?
-            AND (rzp_payment_id IS NULL OR rzp_payment_id != ?)`
-      ).bind(payment.id, order.id, cur.status, payment.id).run();
-      if (kept.meta?.changes) {
+    // paid_at IS NULL: never marked paid. An order that was paid and cancelled
+    // afterwards is the owner's own doing and needs no alarm on a redelivery.
+    if (cur && ["cancelled", "failed"].includes(cur.status) && !cur.paid_at && payment.id) {
+      await env.DB.prepare(
+        `UPDATE orders SET rzp_payment_id = COALESCE(rzp_payment_id, ?) WHERE id = ?`
+      ).bind(payment.id, order.id).run();
+      // Alert ONCE per payment. The claim is its own row rather than the payment
+      // id on the order, because the browser's /api/orders/verify call stores
+      // that id too and often lands first — which would read here as "already
+      // handled" and silence the alert in exactly the case it exists for.
+      const claim = await env.DB.prepare(
+        `INSERT OR IGNORE INTO webhook_events (event_id, event_type, received_at)
+         VALUES (?,?,?)`
+      ).bind(`closed-paid:${payment.id}`, "order.paid.closed", now()).run();
+      if (claim.meta?.changes) {
         console.error("payment received for a closed order", order.receipt, cur.status);
         alertUnmatchedPayment(env, ctx, {
           reason: `Order ${order.receipt} is marked "${cur.status}", but Razorpay reports it paid. `

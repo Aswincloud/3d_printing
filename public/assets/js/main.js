@@ -720,6 +720,17 @@ function setQty(id, qty) {
    The button being disabled is a courtesy. priceCart() refuses the order
    regardless, because the API takes a cart from anywhere. */
 
+// Checkout's two flags, declared up here because syncCheckoutGate() below reads
+// them and runs from renderCart() — which is called long before the checkout
+// code further down has been evaluated.
+//
+// checkoutBusy: true from "Pay securely" until the attempt ends.
+// paymentSent:  a payment went through but could not be confirmed here. Pay
+//               stays off until checkout is opened afresh — a live button under
+//               "your payment went through" invites paying for the order twice.
+let checkoutBusy = false;
+let paymentSent = false;
+
 function pzMissing(items) {
   return items
     .map((it) => ({ it, p: catalogue.find((c) => c.id === it.id) }))
@@ -824,6 +835,9 @@ function syncCheckoutGate() {
       : `Fill in the details for: ${missing.join(', ')}.`;
   };
   setState(document.getElementById('cartCheckout'), 'cartPzNote', readCart());
+  // Pay belongs to the payment flow while one is running or has just been sent;
+  // re-enabling it from here would undo that (see paymentSent).
+  if (checkoutBusy || paymentSent) return;
   setState(document.getElementById('coSubmit'), 'coPzNote', checkoutItems());
 }
 
@@ -2432,16 +2446,12 @@ function takePromoHandoff() {
   if ((checkoutForm.querySelector('[name="co_email"]')?.value || '').trim()) applyPromo();
 }
 
-// True from "Pay securely" until the attempt ends. Declared above the functions
-// that read it so none of them can run before it exists.
-let checkoutBusy = false;
-
 function openCheckout(items = null) {
   if (!checkoutModal) return;
   buyNowItems = items;
   if (!checkoutItems().length) { buyNowItems = null; return; }
   // A fresh attempt: undo the "Payment sent" state a failed confirmation leaves.
-  if (!checkoutBusy) setCheckoutBusy(false);
+  if (!checkoutBusy) { paymentSent = false; setCheckoutBusy(false); }
   coClearAll();
   // A coupon applied to a PREVIOUS cart must not carry over: the discount was
   // priced against those items, and "buy now — just this" opens checkout with a
@@ -2527,7 +2537,7 @@ function loadRazorpay() {
 
 checkoutForm?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (checkoutBusy) return;
+  if (checkoutBusy || paymentSent) return;
   if (!validateCheckout()) return;
 
   const v = (n) => (checkoutForm.querySelector('[name="' + n + '"]')?.value || '').trim();
@@ -2537,7 +2547,12 @@ checkoutForm?.addEventListener('submit', async (e) => {
   // Normally already in flight since openCheckout() kicked it off; this only
   // waits when someone fills the form faster than their connection.
   try {
-    await loadRazorpay();
+    // Raced against a timer: the modal cannot be closed while busy, so a script
+    // request that hangs without failing must not hold it shut indefinitely.
+    await Promise.race([
+      loadRazorpay(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 20000)),
+    ]);
   } catch {
     setCheckoutBusy(false);
     showCoError("Payment couldn't load. Check your connection and try again, or use the quote form.");
@@ -2673,6 +2688,7 @@ async function verifyPayment(response, orderData) {
     // Razorpay only calls the handler after a successful payment, so the money
     // HAS moved; only our confirmation failed. Leave Pay disabled: a live "Pay
     // securely" under this message invites paying for the same order twice.
+    paymentSent = true;
     if (coSubmit) coSubmit.disabled = true;
     if (coSubmitLabel) coSubmitLabel.textContent = 'Payment sent';
     // The money may well have left their account, so never imply it didn't.

@@ -133,15 +133,9 @@ function makeDB() {
       return { meta: { changes: 1 } };
     }
     // A payment that lands on an order no longer pending (see handleOrderPaid).
-    if (s.startsWith("SELECT status, rzp_payment_id FROM orders WHERE id = ?")) {
+    if (s.startsWith("SELECT status, paid_at FROM orders WHERE id = ?")) {
       const o = db.orders.find((x) => x.id === args[0]);
-      return { first: o ? { status: o.status, rzp_payment_id: o.rzp_payment_id ?? null } : null };
-    }
-    if (s.startsWith("UPDATE orders SET rzp_payment_id = ? WHERE id = ? AND status = ?")) {
-      const o = db.orders.find((x) => x.id === args[1] && x.status === args[2] && x.rzp_payment_id !== args[3]);
-      if (!o) return { meta: { changes: 0 } };
-      o.rzp_payment_id = args[0];
-      return { meta: { changes: 1 } };
+      return { first: o ? { status: o.status, paid_at: o.paid_at ?? null } : null };
     }
     // A handler that threw gives its event id back, so the retry is not a "duplicate".
     if (s.startsWith("DELETE FROM webhook_events WHERE event_id = ?")) {
@@ -910,6 +904,33 @@ section("webhook — a payment on a cancelled order is kept and the owner is tol
   await razorpayWebhook(webhookReq(raw, sig, "evt_closed_2"), env, ctx);
   await settle(ctx);
   ok("a redelivery does not alert twice", calls.resend.length === 1, String(calls.resend.length));
+}
+{
+  // The usual order of events: Razorpay's success handler in the browser posts
+  // /api/orders/verify, which stores the payment id, BEFORE the webhook arrives.
+  // The alert must not mistake that for "already handled".
+  const { env, calls, order, raw, sig } = await seedPaidOrder();
+  env.DB._db.orders[0].status = "cancelled";
+  const signature = await hmacHex(`${order.rzp_order_id}|pay_WH1`, KEY_SECRET);
+  const fields = { razorpay_order_id: order.rzp_order_id, razorpay_payment_id: "pay_WH1", razorpay_signature: signature };
+  const v = await verifyOrderHandler(new Request("http://x/api/orders/verify", { method: "POST" }), env, fields);
+  ok("the browser's verify call succeeds first", v.status === 200, String(v.status));
+  ok("…and has already stored the payment id", env.DB._db.orders[0].rzp_payment_id === "pay_WH1");
+
+  const ctx = makeCtx();
+  await razorpayWebhook(webhookReq(raw, sig, "evt_closed_v1"), env, ctx);
+  await settle(ctx);
+  ok("the owner is still alerted", calls.resend.length === 1 && calls.resend[0].to[0] === "owner@example.com",
+     JSON.stringify(calls.resend.map((e) => e.to)));
+}
+{
+  // Paid, THEN cancelled by the owner: a late redelivery is not news.
+  const { env, calls, raw, sig } = await seedPaidOrder();
+  Object.assign(env.DB._db.orders[0], { status: "cancelled", paid_at: Date.now(), rzp_payment_id: "pay_WH1" });
+  const ctx = makeCtx();
+  await razorpayWebhook(webhookReq(raw, sig, "evt_closed_late"), env, ctx);
+  await settle(ctx);
+  ok("an order cancelled AFTER it was paid raises no alarm", calls.resend.length === 0, String(calls.resend.length));
 }
 
 section("webhook — payment.failed does not kill the order");

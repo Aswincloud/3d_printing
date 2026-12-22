@@ -9,6 +9,10 @@
 //   3. The logo (href="#") threw inside the smooth-scroll handler and did nothing.
 //   4. The closed cart drawer and the closed lightbox were only moved or faded
 //      out of sight, so their buttons were still in the tab order.
+//   5. Closing checkout while Razorpay was open cleared the "buy now — just this"
+//      override, and the payment then emptied a cart of things never bought. And
+//      a payment that could not be confirmed left "Pay securely" live under the
+//      message saying it had gone through.
 //
 // Runs the real index.html from the static server with /api/* stubbed.
 //
@@ -150,6 +154,70 @@ async function run(engine, engineName) {
   await f2.evaluate((el) => el.blur()); await p2.waitForTimeout(400);
   ok('leaving the field sends it to the account once', s2.puts.length === 1 && s2.puts[0][0]?.personalisation === 'Red', JSON.stringify(s2.puts));
   await p2.close();
+
+  // ── paying: "buy now — just this" must leave the rest of the cart alone ──
+  //
+  // Razorpay is replaced by a stand-in that hands control to the test, so the
+  // moment between "Pay" and "paid" can be poked at.
+  const pay = async ({ verifyStatus }) => {
+    const p3 = await b.newPage({ viewport: { width: 1280, height: 900 } });
+    await offline(p3);
+    const s3 = { signedIn: false, puts: [], items: [], orders: 0 };
+    await stub(p3, s3);
+    await p3.route('**/api/orders', (r) => { s3.orders++; r.fulfill(json({ key_id: 'rzp_test_x', rzp_order_id: 'order_X',
+      amount: 49900, currency: 'INR', receipt: 'AP-0000abcd', subtotal_paise: 49900, discount_paise: 0, shipping_paise: 0, total_paise: 49900 })); });
+    await p3.route('**/api/orders/verify', (r) => r.fulfill({ status: verifyStatus, contentType: 'application/json',
+      body: JSON.stringify(verifyStatus === 200 ? { ok: true, receipt: 'AP-0000abcd', status: 'pending', thanks: null } : { error: 'nope' }) }));
+    await p3.addInitScript(() => {
+      window.Razorpay = function (opts) { window.__rzp = opts; this.on = () => {}; this.open = () => { window.__rzpOpen = true; }; };
+      localStorage.setItem('ap_cart', JSON.stringify([{ id: 'p-fig', qty: 2, pz: '' }]));
+      if (!sessionStorage.getItem('seeded')) {
+        sessionStorage.setItem('seeded', '1');
+        sessionStorage.setItem('ap_buynow', JSON.stringify([{ id: 'p-stand', qty: 1 }]));
+      }
+    });
+    await p3.goto(BASE + '/index.html#checkout', { waitUntil: 'load' }); await settle(p3);
+    for (const [name, value] of Object.entries({ co_name: 'Test Buyer', co_email: 'buyer@example.com', co_phone: '9876543210',
+      co_line: '12 Main Street', co_city: 'Pondicherry', co_state: 'Puducherry', co_pin: '605001' })) {
+      await p3.fill(`#checkoutForm [name="${name}"]`, value);
+    }
+    await p3.fill('#checkoutModal .pz-field input', 'Black');
+    await p3.click('#coSubmit');
+    await p3.waitForFunction(() => window.__rzpOpen === true, null, { timeout: 5000 });
+    return { p3, s3 };
+  };
+
+  {
+    const { p3, s3 } = await pay({ verifyStatus: 200 });
+    // Escape while Razorpay is up used to close the modal and clear the override.
+    await p3.keyboard.press('Escape'); await p3.waitForTimeout(200);
+    ok('checkout cannot be closed while a payment is open', await p3.locator('#checkoutModal').isVisible());
+    await p3.evaluate(() => window.__rzp.handler({ razorpay_payment_id: 'pay_1', razorpay_order_id: 'order_X', razorpay_signature: 'sig' }));
+    await p3.waitForFunction(() => !document.getElementById('receiptModal').hidden, null, { timeout: 5000 }).catch(() => {});
+    ok('the receipt is shown', await p3.locator('#receiptModal').isVisible());
+    const cart = await p3.evaluate(() => JSON.parse(localStorage.getItem('ap_cart') || '[]'));
+    ok('the cart still holds what was NOT bought', cart.length === 1 && cart[0].id === 'p-fig' && cart[0].qty === 2, JSON.stringify(cart));
+    ok('one order was placed', s3.orders === 1, String(s3.orders));
+    await p3.close();
+  }
+  {
+    // The payment went through but our confirmation call failed.
+    const { p3, s3 } = await pay({ verifyStatus: 500 });
+    await p3.evaluate(() => window.__rzp.handler({ razorpay_payment_id: 'pay_2', razorpay_order_id: 'order_X', razorpay_signature: 'sig' }));
+    await p3.waitForFunction(() => !document.getElementById('coError').hidden, null, { timeout: 5000 }).catch(() => {});
+    ok('the customer is told, with the payment reference', (await p3.locator('#coError').innerText()).includes('pay_2'));
+    ok('Pay is off, so the order cannot be paid twice', await p3.locator('#coSubmit').isDisabled());
+    // Things that re-run the gate must not switch it back on.
+    await p3.locator('#checkoutModal .pz-field input').focus();
+    await p3.keyboard.type('!', { delay: 15 });
+    ok('…and stays off when the form is edited', await p3.locator('#coSubmit').isDisabled());
+    await p3.evaluate(() => document.getElementById('checkoutForm').requestSubmit());
+    await p3.waitForTimeout(300);
+    ok('a second submit places no second order', s3.orders === 1, String(s3.orders));
+    await p3.keyboard.press('Escape'); await p3.waitForTimeout(200);
+    ok('the modal can still be closed', await p3.locator('#checkoutModal').isHidden());
+    await p3.close();
+  }
 
   await b.close();
 }
