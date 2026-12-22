@@ -133,6 +133,10 @@ function makeDB() {
       return { meta: { changes: 1 } };
     }
     // A payment that lands on an order no longer pending (see handleOrderPaid).
+    if (s.startsWith("SELECT receipt, rzp_payment_id FROM orders WHERE id = ?")) {
+      const o = db.orders.find((x) => x.id === args[0]);
+      return { first: o ? { receipt: o.receipt, rzp_payment_id: o.rzp_payment_id ?? null } : null };
+    }
     if (s.startsWith("SELECT status, paid_at FROM orders WHERE id = ?")) {
       const o = db.orders.find((x) => x.id === args[0]);
       return { first: o ? { status: o.status, paid_at: o.paid_at ?? null } : null };
@@ -1220,6 +1224,39 @@ section("payment_link.paid — failing to read the new order back still notifies
   const cust = calls.resend.find((e) => e.to[0] === "priya@example.com");
   ok("with the real receipt", Boolean(cust) && cust.html.includes(env.DB._db.orders[0].receipt));
   ok("the invoice is still raised", calls.invoicer.length === 1, String(calls.invoicer.length));
+}
+
+// A redelivery of the SAME payment does nothing (above). A different payment
+// against a quote that already has its order is not a redelivery: it is money
+// with no order behind it.
+section("payment_link.paid — a second, different payment for a converted quote raises the alarm");
+{
+  const env = ENV(); const calls = stubFetch();
+  env.DB._db.quotes.push({ ...QUOTE_ROW });
+  const raw = linkPaidBody();
+  const c1 = makeCtx();
+  await razorpayWebhook(webhookReq(raw, await hmacHex(raw, WEBHOOK_SECRET), "evt_pl_first"), env, c1);
+  await settle(c1);
+  calls.resend.length = 0;
+
+  const second = raw.split("pay_PL1").join("pay_PL2");
+  ok("the second event carries a different payment", second !== raw && second.includes("pay_PL2"));
+  const sig2 = await hmacHex(second, WEBHOOK_SECRET);
+  const c2 = makeCtx();
+  const res = await razorpayWebhook(webhookReq(second, sig2, "evt_pl_second"), env, c2);
+  await settle(c2);
+  ok("200", res.status === 200, String(res.status));
+  ok("no second order is created", env.DB._db.orders.length === 1, String(env.DB._db.orders.length));
+  ok("the owner is alerted once", calls.resend.length === 1 && calls.resend[0].to[0] === "owner@example.com",
+     JSON.stringify(calls.resend.map((e) => e.to)));
+  ok("naming the new payment, the quote and the existing order",
+     calls.resend[0].html.includes("pay_PL2") && calls.resend[0].html.includes("QT-ABCD1234")
+       && calls.resend[0].html.includes(env.DB._db.orders[0].receipt));
+
+  const c3 = makeCtx();
+  await razorpayWebhook(webhookReq(second, sig2, "evt_pl_second_again"), env, c3);
+  await settle(c3);
+  ok("a redelivery of that second payment does not alert again", calls.resend.length === 1, String(calls.resend.length));
 }
 
 section("payment_link.paid — an unknown reference is refused quietly");

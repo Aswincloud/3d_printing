@@ -450,7 +450,32 @@ async function handleQuotePaid(env, ctx, evt) {
   // redelivery, but this also covers a DIFFERENT event id arriving for the same
   // link — the same belt-and-braces the order.paid handler applies with its
   // `AND status = 'pending'`.
-  if (quote.order_id) return;
+  //
+  // One thing must not pass as a redelivery: a DIFFERENT payment against a quote
+  // that already has its order — the link paid twice, or a second link sent for
+  // the same quote. That is money with no order behind it, so the owner is told
+  // (once per payment; the claim row is what stops a redelivery repeating it).
+  if (quote.order_id) {
+    if (!payment.id) return;
+    const existing = await env.DB.prepare(
+      `SELECT receipt, rzp_payment_id FROM orders WHERE id = ?`
+    ).bind(quote.order_id).first();
+    if (!existing || !existing.rzp_payment_id || existing.rzp_payment_id === payment.id) return;
+    const claim = await env.DB.prepare(
+      `INSERT OR IGNORE INTO webhook_events (event_id, event_type, received_at)
+       VALUES (?,?,?)`
+    ).bind(`closed-paid:${payment.id}`, "payment_link.paid.extra", now()).run();
+    if (claim.meta?.changes) {
+      console.error("second payment for an already-converted quote", receipt, existing.receipt);
+      alertUnmatchedPayment(env, ctx, {
+        reason: `Quotation ${receipt} was already paid and became order ${existing.receipt} `
+          + `(payment ${existing.rzp_payment_id}). This is a second, separate payment for it: `
+          + `no new order was created. Refund it, or fulfil it by hand.`,
+        receipt, link, rzpOrder, payment, closedOrder: true,
+      });
+    }
+    return;
+  }
 
   // Charge what Razorpay says was actually paid, never what we quoted. If those
   // ever disagree — a partial payment, an edited link — the order must record the
