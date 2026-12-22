@@ -51,7 +51,11 @@ export async function trackLookup(env, body) {
   const contact = String(body?.contact || "").trim();
   if (!RECEIPT_RE.test(receipt) || !contact || contact.length > 200) return NOT_FOUND();
 
-  const o = await env.DB.prepare(`SELECT ${COLUMNS} FROM orders WHERE receipt = ?`).bind(receipt).first();
+  // Orders paid through a quotation were once given an UPPER-case receipt
+  // ("AP-1F269C8D"), which the lowercase form above can never equal. Those rows
+  // still exist, so the lookup accepts either spelling of the same number.
+  const o = await env.DB.prepare(`SELECT ${COLUMNS} FROM orders WHERE receipt IN (?, ?)`)
+    .bind(receipt, receipt.toUpperCase()).first();
   if (!o || !VISIBLE.has(o.status)) return NOT_FOUND();
 
   const email = contact.toLowerCase();

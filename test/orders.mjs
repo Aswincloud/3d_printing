@@ -75,13 +75,13 @@ function makeDB() {
     if (s.startsWith("SELECT * FROM orders WHERE id = ?")) {
       return { first: db.orders.find((o) => o.id === args[0]) || null };
     }
-    if (s.startsWith("INSERT INTO orders (id, receipt, rzp_order_id, rzp_payment_id, status, subtotal_paise, shipping_paise, total_paise, currency, delivery, cust_name, cust_email, cust_phone, notes, created_at, paid_at)")) {
+    if (s.startsWith("INSERT INTO orders (id, receipt, rzp_order_id, rzp_payment_id, status, subtotal_paise, shipping_paise, total_paise, currency, delivery, cust_name, cust_email, cust_phone, notes, created_at, paid_at, pay_token)")) {
       const [id, receipt, rzp_order_id, rzp_payment_id, subtotal_paise, total_paise,
-             cust_name, cust_email, cust_phone, notes, created_at, paid_at] = args;
+             cust_name, cust_email, cust_phone, notes, created_at, paid_at, pay_token] = args;
       db.orders.push({ id, receipt, rzp_order_id, rzp_payment_id, status: "paid",
         subtotal_paise, shipping_paise: 0, total_paise, currency: "INR", delivery: "ship",
         cust_name, cust_email, cust_phone, addr_line: "", addr_city: "", addr_state: "",
-        addr_pin: "", notes, created_at, paid_at, shipped_at: null });
+        addr_pin: "", notes, created_at, paid_at, shipped_at: null, pay_token });
       return { meta: { changes: 1 } };
     }
     if (s.startsWith("SELECT id, slug, name, price_paise, personalise_label, personalise_required FROM products")) {
@@ -131,6 +131,23 @@ function makeDB() {
       o.status = "paid"; o.paid_at = args[0];
       if (args[1]) o.rzp_payment_id = args[1];
       return { meta: { changes: 1 } };
+    }
+    // A payment that lands on an order no longer pending (see handleOrderPaid).
+    if (s.startsWith("SELECT status, rzp_payment_id FROM orders WHERE id = ?")) {
+      const o = db.orders.find((x) => x.id === args[0]);
+      return { first: o ? { status: o.status, rzp_payment_id: o.rzp_payment_id ?? null } : null };
+    }
+    if (s.startsWith("UPDATE orders SET rzp_payment_id = ? WHERE id = ? AND status = ?")) {
+      const o = db.orders.find((x) => x.id === args[1] && x.status === args[2] && x.rzp_payment_id !== args[3]);
+      if (!o) return { meta: { changes: 0 } };
+      o.rzp_payment_id = args[0];
+      return { meta: { changes: 1 } };
+    }
+    // A handler that threw gives its event id back, so the retry is not a "duplicate".
+    if (s.startsWith("DELETE FROM webhook_events WHERE event_id = ?")) {
+      const before = db.webhook_events.length;
+      db.webhook_events = db.webhook_events.filter((e) => e.event_id !== args[0]);
+      return { meta: { changes: before - db.webhook_events.length } };
     }
     if (s.startsWith("INSERT OR IGNORE INTO webhook_events")) {
       if (db.webhook_events.some((e) => e.event_id === args[0])) return { meta: { changes: 0 } };
@@ -838,6 +855,63 @@ section("webhook — a new event id still can't double-pay");
   ok("emails not duplicated by a fresh event id", calls.resend.length === 2, String(calls.resend.length));
 }
 
+// Razorpay retries a failed delivery with the SAME event id. The id is recorded
+// before the handler runs, so a handler that threw used to leave every retry
+// answered "duplicate" — and the order unpaid for good.
+section("webhook — a delivery that fails is retried, not swallowed as a duplicate");
+{
+  const { env, calls, raw, sig } = await seedPaidOrder();
+  const realPrepare = env.DB.prepare.bind(env.DB);
+  let failed = false;
+  env.DB.prepare = (sql) => {
+    if (!failed && /UPDATE orders SET status='paid'/.test(sql)) {
+      failed = true;
+      return { bind() { return this; }, async run() { throw new Error("D1 hiccup"); } };
+    }
+    return realPrepare(sql);
+  };
+
+  const c1 = makeCtx();
+  let threw = false;
+  try { await razorpayWebhook(webhookReq(raw, sig, "evt_retry"), env, c1); } catch { threw = true; }
+  ok("the first delivery fails loudly so Razorpay retries", threw);
+  ok("the order is still pending", env.DB._db.orders[0].status === "pending");
+  ok("the event id is not left recorded as handled", env.DB._db.webhook_events.length === 0);
+
+  const c2 = makeCtx();
+  const res = await razorpayWebhook(webhookReq(raw, sig, "evt_retry"), env, c2);
+  await settle(c2);
+  ok("the retry with the same event id is processed", (await res.json()).duplicate !== true);
+  ok("the order is paid", env.DB._db.orders[0].status === "paid");
+  ok("the customer and owner are emailed once", calls.resend.length === 2, String(calls.resend.length));
+}
+
+// The owner cancels a pending order while the customer still has Razorpay open,
+// and the payment goes through. It must not vanish into "already paid".
+section("webhook — a payment on a cancelled order is kept and the owner is told");
+{
+  const { env, calls, raw, sig } = await seedPaidOrder();
+  env.DB._db.orders[0].status = "cancelled";
+
+  const ctx = makeCtx();
+  const res = await razorpayWebhook(webhookReq(raw, sig, "evt_closed_1"), env, ctx);
+  await settle(ctx);
+  const o = env.DB._db.orders[0];
+  ok("200, so Razorpay stops retrying", res.status === 200);
+  ok("the order is NOT resurrected as paid", o.status === "cancelled");
+  ok("the payment id is kept on the order", o.rzp_payment_id === "pay_WH1", String(o.rzp_payment_id));
+  ok("exactly one alert, to the owner", calls.resend.length === 1 && calls.resend[0].to[0] === "owner@example.com",
+     JSON.stringify(calls.resend.map((e) => e.to)));
+  ok("the alert names the order and the payment",
+     calls.resend[0].html.includes(o.receipt) && calls.resend[0].html.includes("pay_WH1"));
+  ok("the customer is not sent a confirmation", !calls.resend.some((e) => e.to[0] === "buyer@example.com"));
+
+  // A different event id for the same payment must not alert again.
+  await razorpayWebhook(webhookReq(raw, sig, "evt_closed_2"), env, ctx);
+  await settle(ctx);
+  ok("a redelivery does not alert twice", calls.resend.length === 1, String(calls.resend.length));
+}
+
 section("webhook — payment.failed does not kill the order");
 {
   const { env, order } = await seedPaidOrder();
@@ -957,7 +1031,10 @@ section("POST /api/webhook/razorpay — payment_link.paid");
   const order = env.DB._db.orders[0];
   ok("an order was created", Boolean(order), JSON.stringify(env.DB._db.orders));
   ok("it is paid", order.status === "paid");
-  ok("it has a receipt", /^AP-[0-9A-F]{8}$/.test(order.receipt), order.receipt);
+  // Lowercase, like every other order: /api/track and the receipt route only
+  // accept that shape, so an upper-case one could never be looked up.
+  ok("it has a receipt of the usual shape", /^AP-[0-9a-f]{8}$/.test(order.receipt), order.receipt);
+  ok("it has a private link for the email's View Order button", /^[0-9a-f]{32}$/.test(order.pay_token || ""), String(order.pay_token));
   ok("razorpay ids recorded", order.rzp_order_id === "order_PL1" && order.rzp_payment_id === "pay_PL1");
   // What Razorpay says was PAID, never what we quoted - if those disagree the
   // order must record the money that actually moved.
@@ -1047,7 +1124,8 @@ section("payment_link.paid — a failed order write releases the claim");
      JSON.stringify(env.DB._db.quotes[0]));
 
   const c2 = makeCtx();
-  await razorpayWebhook(webhookReq(raw, sig, "evt_pl_fail2"), env, c2); await settle(c2);
+  // The SAME event id: that is what a Razorpay retry carries.
+  await razorpayWebhook(webhookReq(raw, sig, "evt_pl_fail1"), env, c2); await settle(c2);
   ok("the retry converts the quote", env.DB._db.orders.length === 1 && env.DB._db.quotes[0].status === "paid");
 }
 

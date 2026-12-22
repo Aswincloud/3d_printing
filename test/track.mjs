@@ -40,6 +40,7 @@ order("dd5b35c7");
 order("aaaaaaaa", { status: "shipped", token: T("b"), courier: "Blue Dart", tracking: "BD123" });
 order("bbbbbbbb", { status: "pending", token: T("c") });
 order("cccccccc", { status: "paid", token: T("d"), courier: "Blue Dart", tracking: "EARLY1" });
+order("1f269c8d", { receipt: "AP-1F269C8D", token: T("7") });
 const look = async (receipt, contact) => { const r = await trackLookup(env, { receipt, contact }); return [r.status, await r.json()]; };
 
 section("lookup needs the receipt AND the matching email or phone");
@@ -50,6 +51,10 @@ section("lookup needs the receipt AND the matching email or phone");
   [st] = await look("AP-dd5b35c7", "09494 954 548"); ok("phone with 0 and spaces", st === 200);
   [st] = await look("ap-DD5B35C7", "+919494954548"); ok("receipt in any case", st === 200);
   [st] = await look(" AP-dd5b35c7 ", " surendra@example.com "); ok("surrounding spaces ignored", st === 200);
+  // Orders paid through a quotation used to be stored with an UPPER-case receipt.
+  [st, b] = await look("AP-1F269C8D", "surendra@example.com");
+  ok("a legacy upper-case receipt is found", st === 200 && b.order.receipt === "AP-1F269C8D", String(st));
+  [st] = await look("ap-1f269c8d", "9494954548"); ok("…typed in any case", st === 200, String(st));
 
   const misses = [
     ["wrong email", "AP-dd5b35c7", "someone@else.com"],

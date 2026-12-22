@@ -395,10 +395,14 @@ export function unmatchedPaymentEmail(env, d) {
   return shell(
     `<div style="padding:32px 32px 0">` +
     `<div style="border-bottom:2px solid ${ORANGE};padding-bottom:16px;margin-bottom:20px">` +
-    `<h1 style="color:${ORANGE};margin:0;font-size:22px">Payment received with no order</h1>` +
+    `<h1 style="color:${ORANGE};margin:0;font-size:22px">${d.closedOrder
+      ? "Payment received on a closed order" : "Payment received with no order"}</h1>` +
     `<p style="color:${MUTED};margin:6px 0 0;font-size:14px">` +
-    `A payment link was paid, but it could not be matched to a quote — so no order ` +
-    `was created and the customer has had no confirmation.</p></div>` +
+    (d.closedOrder
+      ? `A payment arrived for an order that had already been closed — so it was not ` +
+        `marked paid and the customer has had no confirmation.</p></div>`
+      : `A payment link was paid, but it could not be matched to a quote — so no order ` +
+        `was created and the customer has had no confirmation.</p></div>`) +
 
     `<p style="font-size:15px;margin:0 0 4px"><strong>Amount: ${esc(rupees(d.amountPaise))}</strong></p>` +
     `<p style="font-size:13px;color:${MUTED};margin:0 0 20px">${esc(d.reason)}</p>` +
@@ -413,8 +417,8 @@ export function unmatchedPaymentEmail(env, d) {
 
     `<p style="font-size:13px;color:${MUTED};line-height:1.6">` +
     `Find the payment id in the Razorpay dashboard to see who paid and refund or ` +
-    `fulfil it by hand. If this keeps happening, the payment_link.paid payload has ` +
-    `changed shape and <code>handleQuotePaid</code> in src/orders.js needs updating.</p>` +
+    `fulfil it by hand.` + (d.closedOrder ? "" : ` If this keeps happening, the payment_link.paid payload has ` +
+    `changed shape and <code>handleQuotePaid</code> in src/orders.js needs updating.`) + `</p>` +
     `</div>`
   );
 }

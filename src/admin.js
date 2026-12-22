@@ -1444,7 +1444,16 @@ export async function updateOrder(env, id, body, ctx = null) {
   if (!sets.length) return bad("Nothing to update.");
 
   args.push(id);
-  await env.DB.prepare(`UPDATE orders SET ${sets.join(", ")} WHERE id = ?`).bind(...args).run();
+  // A status CHANGE is conditional on the status that was read above. Without
+  // it, the webhook marking this order paid between the read and this write was
+  // overwritten: the customer got "Order confirmed" and the row said cancelled.
+  // Same guard shipTogether and the invoicer sync already carry.
+  let where = "WHERE id = ?";
+  if (entered) { where += " AND status = ?"; args.push(order.status); }
+  const upd = await env.DB.prepare(`UPDATE orders SET ${sets.join(", ")} ${where}`).bind(...args).run();
+  if (entered && upd.meta?.changes === 0) {
+    return bad("This order changed while you were looking at it. Refresh and try again.", 409);
+  }
 
   const row = await env.DB.prepare(
     `SELECT id, receipt, status, notes, paid_at, production_at, ready_at,

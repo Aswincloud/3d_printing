@@ -406,8 +406,11 @@ function makeDB(seed = {}) {
       return { meta: { changes: o ? 1 : 0 } };
     }
     if (s.startsWith("UPDATE orders SET")) {
-      const id = a[a.length - 1];
-      const o = db.orders.find((x) => x.id === id);
+      // A status change carries `AND status = ?` — the status updateOrder read —
+      // so it has to be honoured here or the race test below proves nothing.
+      const guarded = s.endsWith("WHERE id = ? AND status = ?");
+      const id = a[a.length - (guarded ? 2 : 1)];
+      const o = db.orders.find((x) => x.id === id && (!guarded || x.status === a[a.length - 1]));
       if (o) applySets(o, s, "UPDATE orders SET ", a);
       return { meta: { changes: o ? 1 : 0 } };
     }
@@ -1242,6 +1245,24 @@ section("admin orders — the production stages");
        ORDER.id, { status: "refunded" })))[0] === 409);
   ok("an unknown stage is refused",
      (await read(await updateOrder(envDB({ orders: [ORDER] }), ORDER.id, { status: "printing" })))[0] === 400);
+}
+
+// The webhook marks an order paid between updateOrder's read and its write.
+// The write is conditional on the status that was read, so it loses the race
+// instead of stamping "cancelled" over an order the customer just paid for.
+section("orders — a status change does not overwrite a payment that landed meanwhile");
+{
+  const env = envDB({ orders: [{ ...ORDER, status: "pending", paid_at: null }] });
+  const realPrepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = (sql) => {
+    // The webhook lands just before the dashboard's UPDATE is issued.
+    if (/^\s*UPDATE orders SET status = \?/.test(sql)) env.DB._db.orders[0].status = "paid";
+    return realPrepare(sql);
+  };
+  const [st, out] = await read(await updateOrder(env, ORDER.id, { status: "cancelled" }));
+  ok("the cancel is refused (409)", st === 409, String(st));
+  ok("the order stays paid", env.DB._db.orders[0].status === "paid", env.DB._db.orders[0].status);
+  ok("the owner is told to refresh", /refresh/i.test(out.error || ""), out.error);
 }
 
 // THE REGRESSION THIS FEATURE COULD HAVE CAUSED. refundOrder() guarded on
