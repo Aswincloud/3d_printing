@@ -272,6 +272,21 @@ section("quote request — the customer's acknowledgement is copied to the owner
   } finally { globalThis.fetch = real; }
 }
 
+// `null`, a number, a string and an array are all valid JSON. Handlers read
+// fields off the body, so the router hands them an object whatever arrived.
+section("a JSON body that is not an object is a 400, not a 500");
+{
+  const { default: worker } = await import("../src/index.js");
+  const stmt = { bind() { return stmt; }, async run() { return { meta: { changes: 1 } }; }, async first() { return null; } };
+  const env = { RESEND_API_KEY: "k", OWNER_EMAIL: "owner@example.com", DB: { prepare: () => stmt } };
+  for (const raw of ["null", "7", '"x"', "[1,2]", "not json"]) {
+    const res = await worker.fetch(new Request("https://x/api/quote", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: raw,
+    }), env, { waitUntil() {}, passThroughOnException() {} });
+    ok(`POST /api/quote with body ${raw} → 400`, res.status === 400, String(res.status));
+  }
+}
+
 // ── summary ───────────────────────────────────────────────────────
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

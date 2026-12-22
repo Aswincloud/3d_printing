@@ -458,9 +458,13 @@ async function api(request, env, url, ctx) {
     return uploadGalleryImage(request, env, gate.actor);
   }
 
-  const body = (m === "POST" || m === "PUT" || m === "PATCH")
-    ? await request.json().catch(() => ({}))
-    : {};
+  // Always a plain object. `null`, `7`, `"x"` and `[…]` are all valid JSON, so
+  // the catch alone did not cover them — and handlers that read `body.name` or
+  // test `"status" in body` threw on them, answering 500 instead of a 400.
+  const parsed = (m === "POST" || m === "PUT" || m === "PATCH")
+    ? await request.json().catch(() => null)
+    : null;
+  const body = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
 
   if (p === "/api/products" && m === "GET") return listProducts(env);
 

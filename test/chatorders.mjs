@@ -104,6 +104,17 @@ section("proof 1 — that the caller is the bot");
   ok("no bot secret configured → 503, not open", s503 === 503, String(s503));
 }
 
+// The replay window compares numbers. A ts that is not one makes the difference
+// NaN, and `NaN > limit` is false — which used to let it straight through.
+section("proof 1b — the timestamp must be a real, recent one");
+{
+  const t = await tokenFor(ALICE);
+  for (const [label, ts] of [["an hour old", Date.now() - 60 * 60 * 1000], ["a word", "never"], ["an object", {}], ["missing", undefined]]) {
+    const [st] = await read(await chatOrdersHandler(await post({ token: t, ts }), ENV()));
+    ok(`ts ${label} → 401`, st === 401, String(st));
+  }
+}
+
 // ══ AND PROVE WHICH CUSTOMER ═════════════════════════════════════
 section("proof 2 — which customer, and only from a signed token");
 {

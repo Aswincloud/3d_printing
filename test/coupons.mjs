@@ -305,6 +305,17 @@ section("priceCart() — a client cannot dictate its own discount");
   ok("and yields no amounts", r.total_paise === undefined);
 }
 
+{
+  // A code worth the whole cart, with shipping free: nothing is left to charge,
+  // and Razorpay refuses an order under ₹1. It used to preview as ₹0 and then
+  // fail at checkout with "try again in a moment".
+  const env = { ...envWith({ coupons: [{ ...COUPON, code: "ALL", value: 100, max_discount_paise: null }] }), FLAT_SHIP_PAISE: "0" };
+  const r = await priceCart(env, [{ product_id: "p-large", qty: 1 }], "ship", "ALL", "a@b.com");
+  ok("a code that leaves nothing to pay is refused with a reason", /nothing to pay/.test(r.error || ""), JSON.stringify(r));
+  const paid = await priceCart(env, [{ product_id: "p-large", qty: 1 }], "ship", null, "a@b.com");
+  ok("the same cart without the code still prices", paid.total_paise === 89900, JSON.stringify(paid));
+}
+
 // ── discount vs the free-shipping threshold ───────────────────────
 // The deliberate choice: discount first, THEN decide shipping. Asserted
 // explicitly so a refactor cannot silently flip it and start giving shipping away.
