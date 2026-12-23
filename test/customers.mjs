@@ -117,14 +117,15 @@ function makeDB(seed = {}) {
       return { meta: { changes: 0 } };
     }
     if (s.startsWith("INSERT INTO otp_codes")) {
-      // 0.6 binds (email, hash, exp, now, pending, now) and keeps the attempt
-      // count across a re-issue while the previous code is still live.
-      const [email, hash, exp, created, pending = null, nowS = created] = a;
+      // 0.7 binds (email, hash, exp, now, pending, now, keepPending) and keeps
+      // the attempt count across a re-issue while the previous code is still
+      // live. keepPending = 1 leaves an existing pending password untouched.
+      const [email, hash, exp, created, pending = null, nowS = created, keepPending = 0] = a;
       const e = db.otp_codes.find((x) => lc(x.email) === lc(email));
       if (e) {
         e.attempts = e.expires_at > nowS ? e.attempts : 0;
         e.code_hash = hash; e.expires_at = exp; e.created_at = created;
-        e.pending_password_hash = pending;
+        if (keepPending !== 1) e.pending_password_hash = pending;
       } else {
         db.otp_codes.push({ email, code_hash: hash, expires_at: exp, attempts: 0, created_at: created, pending_password_hash: pending });
       }
