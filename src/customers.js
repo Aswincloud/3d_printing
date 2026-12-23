@@ -27,7 +27,7 @@ import {
   upsertOtp, getOtp, deleteOtp,
   otpEmail,
 } from "@aswincloud/auth/d1";
-import { json, bad, uid, now, isEmail, sendEmail, hmacHex, statusLabel, stageTimeline, trackingUrlFor } from "./lib.js";
+import { json, bad, uid, now, isEmail, sendEmail, hmacHex, statusLabel, stageTimeline, trackingUrlFor, safeDecode } from "./lib.js";
 
 const USER_COOKIE = "ap_user";
 const USER_PURPOSE = "customer_session";
@@ -79,7 +79,7 @@ function parseCookie(request, name) {
     const i = part.indexOf("=");
     if (i < 0) continue;
     if (part.slice(0, i).trim() === name) {
-      return decodeURIComponent(part.slice(i + 1).trim());
+      return safeDecode(part.slice(i + 1).trim());
     }
   }
   return null;

@@ -372,17 +372,32 @@ export async function razorpayWebhook(request, env, ctx) {
   // Fulfil on order.paid only. payment.captured fires alongside it and would
   // double-handle. order.paid's payload carries both entities, so there's no
   // second API call needed.
-  if (eventType === "order.paid") {
-    await handleOrderPaid(env, ctx, evt);
-  } else if (eventType === "payment_link.paid") {
-    await handleQuotePaid(env, ctx, evt);
-  } else if (eventType === "payment.failed") {
-    // NOT terminal: Razorpay may still capture this payment after a UPI retry,
-    // so the order stays 'pending'. The owner is told, with Razorpay's reason.
-    const p = evt?.payload?.payment?.entity || {};
-    console.warn("payment failed", p.order_id, p.error_description || "");
-    const failed = notifyFailedPayment(env, p);
-    if (ctx?.waitUntil) ctx.waitUntil(failed); else await failed;
+  try {
+    if (eventType === "order.paid") {
+      await handleOrderPaid(env, ctx, evt);
+    } else if (eventType === "payment_link.paid") {
+      await handleQuotePaid(env, ctx, evt);
+    } else if (eventType === "payment.failed") {
+      // NOT terminal: Razorpay may still capture this payment after a UPI retry,
+      // so the order stays 'pending'. The owner is told, with Razorpay's reason.
+      const p = evt?.payload?.payment?.entity || {};
+      console.warn("payment failed", p.order_id, p.error_description || "");
+      const failed = notifyFailedPayment(env, p);
+      if (ctx?.waitUntil) ctx.waitUntil(failed); else await failed;
+    }
+  } catch (e) {
+    // The event id was recorded ABOVE, before the handler ran. If the handler
+    // then throws — a D1 hiccup on the paid UPDATE, say — this request answers
+    // 500 and Razorpay retries with the SAME event id, which the check above
+    // would answer "duplicate" forever: the payment would never be marked paid.
+    // So forget the event and let the retry run it. Neither handler can apply a
+    // payment twice (`AND status = 'pending'`, `AND order_id IS NULL`).
+    if (eventId) {
+      await env.DB.prepare(`DELETE FROM webhook_events WHERE event_id = ?`)
+        .bind(eventId).run()
+        .catch((err) => console.error("could not release webhook event", eventId, err?.message || err));
+    }
+    throw e;
   }
 
   // Razorpay times out at ~5s, so return immediately; email goes out in the
@@ -435,7 +450,32 @@ async function handleQuotePaid(env, ctx, evt) {
   // redelivery, but this also covers a DIFFERENT event id arriving for the same
   // link — the same belt-and-braces the order.paid handler applies with its
   // `AND status = 'pending'`.
-  if (quote.order_id) return;
+  //
+  // One thing must not pass as a redelivery: a DIFFERENT payment against a quote
+  // that already has its order — the link paid twice, or a second link sent for
+  // the same quote. That is money with no order behind it, so the owner is told
+  // (once per payment; the claim row is what stops a redelivery repeating it).
+  if (quote.order_id) {
+    if (!payment.id) return;
+    const existing = await env.DB.prepare(
+      `SELECT receipt, rzp_payment_id FROM orders WHERE id = ?`
+    ).bind(quote.order_id).first();
+    if (!existing || !existing.rzp_payment_id || existing.rzp_payment_id === payment.id) return;
+    const claim = await env.DB.prepare(
+      `INSERT OR IGNORE INTO webhook_events (event_id, event_type, received_at)
+       VALUES (?,?,?)`
+    ).bind(`closed-paid:${payment.id}`, "payment_link.paid.extra", now()).run();
+    if (claim.meta?.changes) {
+      console.error("second payment for an already-converted quote", receipt, existing.receipt);
+      alertUnmatchedPayment(env, ctx, {
+        reason: `Quotation ${receipt} was already paid and became order ${existing.receipt} `
+          + `(payment ${existing.rzp_payment_id}). This is a second, separate payment for it: `
+          + `no new order was created. Refund it, or fulfil it by hand.`,
+        receipt, link, rzpOrder, payment, closedOrder: true,
+      });
+    }
+    return;
+  }
 
   // Charge what Razorpay says was actually paid, never what we quoted. If those
   // ever disagree — a partial payment, an edited link — the order must record the
@@ -443,7 +483,13 @@ async function handleQuotePaid(env, ctx, evt) {
   const paid = Number(rzpOrder.amount_paid ?? payment.amount ?? quote.quoted_paise) || 0;
 
   const orderId = uid();
-  const orderReceipt = "AP-" + orderId.replace(/-/g, "").slice(0, 8).toUpperCase();
+  // Lowercase hex, the same shape createOrderHandler mints. This used to be
+  // upper-cased, and every customer-facing lookup (/api/track, the receipt
+  // route) only accepts lowercase — so an order paid through a quotation could
+  // never be found by the customer who paid for it.
+  const orderReceipt = makeReceipt();
+  // The key the confirmation email's "View Order" link opens (/track?t=…).
+  const payToken = randToken(16);
   const t = now();
   const priorStatus = quote.status;
 
@@ -468,12 +514,12 @@ async function handleQuotePaid(env, ctx, evt) {
         `INSERT INTO orders (id, receipt, rzp_order_id, rzp_payment_id, status,
                              subtotal_paise, shipping_paise, total_paise, currency,
                              delivery, cust_name, cust_email, cust_phone,
-                             notes, created_at, paid_at)
-         VALUES (?,?,?,?,'paid',?,0,?,'INR','ship',?,?,?,?,?,?)`
+                             notes, created_at, paid_at, pay_token)
+         VALUES (?,?,?,?,'paid',?,0,?,'INR','ship',?,?,?,?,?,?,?)`
       ).bind(orderId, orderReceipt, rzpOrder.id || payment.order_id || null,
              payment.id || null, paid, paid,
              quote.cust_name, quote.cust_email, quote.cust_phone,
-             `Quotation ${quote.receipt}`, t, t),
+             `Quotation ${quote.receipt}`, t, t, payToken),
 
       // product_id NULL — the column is nullable for exactly this: a line that
       // never came from the catalogue.
@@ -494,14 +540,36 @@ async function handleQuotePaid(env, ctx, evt) {
     throw e;
   }
 
-  const order = await env.DB.prepare(`SELECT * FROM orders WHERE id = ?`).bind(orderId).first();
-  const { results: items } = await env.DB.prepare(
-    `SELECT name, price_paise, qty, personalisation, design_id FROM order_items WHERE order_id = ? ORDER BY pos`
-  ).bind(orderId).all();
+  // The order exists from here on, so a retry of this webhook stops at
+  // `quote.order_id` above. Nothing below may throw, or the customer's
+  // confirmation and the invoice would be lost for good — so if reading the rows
+  // back fails, notify from the values that were just written instead.
+  let order = null;
+  let items = null;
+  try {
+    order = await env.DB.prepare(`SELECT * FROM orders WHERE id = ?`).bind(orderId).first();
+    ({ results: items } = await env.DB.prepare(
+      `SELECT name, price_paise, qty, personalisation, design_id FROM order_items WHERE order_id = ? ORDER BY pos`
+    ).bind(orderId).all());
+  } catch (e) {
+    console.error("could not re-read the quotation order; notifying from memory", orderReceipt, e?.message || e);
+  }
+  order = order || {
+    id: orderId, receipt: orderReceipt, status: "paid", currency: "INR", delivery: "ship",
+    rzp_order_id: rzpOrder.id || payment.order_id || null, rzp_payment_id: payment.id || null,
+    subtotal_paise: paid, shipping_paise: 0, discount_paise: 0, total_paise: paid,
+    cust_name: quote.cust_name, cust_email: quote.cust_email, cust_phone: quote.cust_phone,
+    addr_line: "", addr_city: "", addr_state: "", addr_pin: "",
+    notes: `Quotation ${quote.receipt}`, created_at: t, paid_at: t, pay_token: payToken,
+  };
+  items = items || [{
+    name: `Custom print — ${quote.receipt}`, price_paise: paid, qty: 1,
+    personalisation: String(quote.description || "").slice(0, 500), design_id: "",
+  }];
 
   // The same notification path a normal paid order takes, so a quotation sale is
   // not a second class of order with its own half-built plumbing.
-  notifyPaid(env, ctx, order, items || []);
+  notifyPaid(env, ctx, order, items);
 }
 
 // Money arrived and nothing was created for it. That is the one webhook outcome
@@ -517,7 +585,10 @@ async function handleQuotePaid(env, ctx, evt) {
 // reference_id from a shape taken from Razorpay's documentation rather than from
 // an observed event; if that shape is ever wrong, this is what says so instead of
 // the failure being silent.
-function alertUnmatchedPayment(env, ctx, { reason, receipt, link, rzpOrder, payment }) {
+//
+// `closedOrder` is the other way money can arrive unrecorded: the order exists
+// but was cancelled before the payment landed (see handleOrderPaid).
+function alertUnmatchedPayment(env, ctx, { reason, receipt, link, rzpOrder, payment, closedOrder = false }) {
   const owner = env.OWNER_EMAIL || "aswin@aswincloud.com";
   const amountPaise = Number(rzpOrder?.amount_paid ?? payment?.amount ?? link?.amount) || 0;
 
@@ -529,14 +600,20 @@ function alertUnmatchedPayment(env, ctx, { reason, receipt, link, rzpOrder, paym
     paymentId: payment?.id || "",
     email: payment?.email || link?.customer?.email || "",
     amountPaise,
+    closedOrder,
   };
+  const lead = closedOrder
+    ? "A payment arrived for an order that had already been closed."
+    : "A payment link was paid but could not be matched to a quote.";
 
   try {
     ctx.waitUntil(sendEmail(env, {
       to: owner,
-      subject: `Payment received with no order — ${detail.paymentId || detail.linkId || "unknown"}`,
+      subject: closedOrder
+        ? `Payment received on a closed order — ${detail.receipt || detail.paymentId || "unknown"}`
+        : `Payment received with no order — ${detail.paymentId || detail.linkId || "unknown"}`,
       html: unmatchedPaymentEmail(env, detail),
-      text: `A payment link was paid but could not be matched to a quote.\n\n`
+      text: `${lead}\n\n`
         + `${reason}\n\nAmount: ${(amountPaise / 100).toFixed(2)}\n`
         + `Reference: ${detail.receipt || "(none)"}\nPayment link: ${detail.linkId}\n`
         + `Razorpay order: ${detail.rzpOrderId}\nPayment id: ${detail.paymentId}\n`
@@ -565,6 +642,15 @@ async function handleOrderPaid(env, ctx, evt) {
     return;
   }
 
+  // Read the lines BEFORE claiming the payment. Once the UPDATE below has moved
+  // the order to paid, a retry of this webhook stops at "already paid" — so
+  // anything that can fail after it is never attempted again, and a D1 hiccup on
+  // this read used to mean a paid order with no confirmation email and no
+  // invoice. Failing here instead leaves the order pending and the retry whole.
+  const { results: items } = await env.DB.prepare(
+    `SELECT name, price_paise, qty, personalisation, design_id FROM order_items WHERE order_id = ? ORDER BY pos`
+  ).bind(order.id).all();
+
   // Guard against a second transition even if the event id changed: only move
   // out of 'pending', and only send email if this UPDATE actually changed a row.
   const upd = await env.DB.prepare(
@@ -572,7 +658,41 @@ async function handleOrderPaid(env, ctx, evt) {
       WHERE id = ? AND status = 'pending'`
   ).bind(now(), payment.id || null, order.id).run();
 
-  if (upd.meta?.changes === 0) return; // already paid — don't email twice
+  if (upd.meta?.changes === 0) {
+    // Usually a redelivery of a payment already recorded — nothing to do, and
+    // no second email. But the row may also have LEFT 'pending' some other way:
+    // the owner cancelled the order while the customer still had Razorpay open,
+    // and the payment then went through. That is money received with nothing in
+    // the shop saying so, so the payment id is kept and the owner is told.
+    const cur = await env.DB.prepare(
+      `SELECT status, paid_at FROM orders WHERE id = ?`
+    ).bind(order.id).first();
+    // paid_at IS NULL: never marked paid. An order that was paid and cancelled
+    // afterwards is the owner's own doing and needs no alarm on a redelivery.
+    if (cur && ["cancelled", "failed"].includes(cur.status) && !cur.paid_at && payment.id) {
+      await env.DB.prepare(
+        `UPDATE orders SET rzp_payment_id = COALESCE(rzp_payment_id, ?) WHERE id = ?`
+      ).bind(payment.id, order.id).run();
+      // Alert ONCE per payment. The claim is its own row rather than the payment
+      // id on the order, because the browser's /api/orders/verify call stores
+      // that id too and often lands first — which would read here as "already
+      // handled" and silence the alert in exactly the case it exists for.
+      const claim = await env.DB.prepare(
+        `INSERT OR IGNORE INTO webhook_events (event_id, event_type, received_at)
+         VALUES (?,?,?)`
+      ).bind(`closed-paid:${payment.id}`, "order.paid.closed", now()).run();
+      if (claim.meta?.changes) {
+        console.error("payment received for a closed order", order.receipt, cur.status);
+        alertUnmatchedPayment(env, ctx, {
+          reason: `Order ${order.receipt} is marked "${cur.status}", but Razorpay reports it paid. `
+            + `It was not moved to paid and the customer was sent no confirmation: `
+            + `refund the payment, or fulfil the order by hand.`,
+          receipt: order.receipt, rzpOrder, payment, closedOrder: true,
+        });
+      }
+    }
+    return;
+  }
 
   // Count the coupon HERE, not at order creation. Most orders never reach paid
   // (abandoned checkouts, cancelled payments), so counting earlier would let
@@ -582,18 +702,22 @@ async function handleOrderPaid(env, ctx, evt) {
   // this — and recordRedemption is independently idempotent via the UNIQUE index
   // on coupon_redemptions(order_id), because relying on one guard for money is
   // one guard too few.
+  //
+  // Caught, for the reason given at the top: the order IS paid by now, so a
+  // failure here must not throw past the confirmation email and the invoice. A
+  // missed count is logged with what is needed to put it right by hand.
   if (order.coupon_code) {
-    await recordRedemption(env, {
-      couponCode: order.coupon_code,
-      orderId: order.id,
-      email: order.cust_email,
-      userId: order.user_id,
-    });
+    try {
+      await recordRedemption(env, {
+        couponCode: order.coupon_code,
+        orderId: order.id,
+        email: order.cust_email,
+        userId: order.user_id,
+      });
+    } catch (e) {
+      console.error("coupon redemption not recorded", order.receipt, order.coupon_code, e?.message || e);
+    }
   }
-
-  const { results: items } = await env.DB.prepare(
-    `SELECT name, price_paise, qty, personalisation, design_id FROM order_items WHERE order_id = ? ORDER BY pos`
-  ).bind(order.id).all();
 
   const paid = { ...order, status: "paid", rzp_payment_id: payment.id || order.rzp_payment_id };
   notifyPaid(env, ctx, paid, items || []);

@@ -295,6 +295,14 @@ section("customer session — other rejections");
 
   ok("no cookie → null", (await currentCustomer(req(""), env)) === null);
   ok("garbage → null", (await currentCustomer(req("ap_user=nonsense"), env)) === null);
+  // A stray "%" is not valid percent-encoding. decodeURIComponent throws on it,
+  // which used to surface as a 500 on every request carrying such a cookie.
+  ok("malformed percent-encoding in the session cookie → null, not a throw",
+     (await currentCustomer(req("ap_user=%E0%A4%A"), env)) === null);
+  ok("someone else's malformed cookie does not break a good session",
+     (await currentCustomer(req(`other=100%; ap_user=${good}`), env))?.id === USER_A.id);
+  ok("…nor the owner path, which reads every cookie",
+     (await currentOwner(req(`other=100%; ap_user=${good}`), env)) === null);
   ok("expired → null",
      (await currentCustomer(req(`ap_user=${await signToken(SESSION_SECRET, USER_A.id, "customer_session", -10)}`), env)) === null);
   ok("signed with another secret → null",

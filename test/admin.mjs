@@ -406,8 +406,11 @@ function makeDB(seed = {}) {
       return { meta: { changes: o ? 1 : 0 } };
     }
     if (s.startsWith("UPDATE orders SET")) {
-      const id = a[a.length - 1];
-      const o = db.orders.find((x) => x.id === id);
+      // A status change carries `AND status = ?` — the status updateOrder read —
+      // so it has to be honoured here or the race test below proves nothing.
+      const guarded = s.endsWith("WHERE id = ? AND status = ?");
+      const id = a[a.length - (guarded ? 2 : 1)];
+      const o = db.orders.find((x) => x.id === id && (!guarded || x.status === a[a.length - 1]));
       if (o) applySets(o, s, "UPDATE orders SET ", a);
       return { meta: { changes: o ? 1 : 0 } };
     }
@@ -1242,6 +1245,24 @@ section("admin orders — the production stages");
        ORDER.id, { status: "refunded" })))[0] === 409);
   ok("an unknown stage is refused",
      (await read(await updateOrder(envDB({ orders: [ORDER] }), ORDER.id, { status: "printing" })))[0] === 400);
+}
+
+// The webhook marks an order paid between updateOrder's read and its write.
+// The write is conditional on the status that was read, so it loses the race
+// instead of stamping "cancelled" over an order the customer just paid for.
+section("orders — a status change does not overwrite a payment that landed meanwhile");
+{
+  const env = envDB({ orders: [{ ...ORDER, status: "pending", paid_at: null }] });
+  const realPrepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = (sql) => {
+    // The webhook lands just before the dashboard's UPDATE is issued.
+    if (/^\s*UPDATE orders SET status = \?/.test(sql)) env.DB._db.orders[0].status = "paid";
+    return realPrepare(sql);
+  };
+  const [st, out] = await read(await updateOrder(env, ORDER.id, { status: "cancelled" }));
+  ok("the cancel is refused (409)", st === 409, String(st));
+  ok("the order stays paid", env.DB._db.orders[0].status === "paid", env.DB._db.orders[0].status);
+  ok("the owner is told to refresh", /refresh/i.test(out.error || ""), out.error);
 }
 
 // THE REGRESSION THIS FEATURE COULD HAVE CAUSED. refundOrder() guarded on
@@ -2172,6 +2193,36 @@ section("single update — the personalisation prompt");
   const w = agentListingEmail(wrongShape, "https://x");
   ok("a row with no `price` says so instead of rendering NaN",
      w.text.includes("price missing") && !/NaN/.test(w.text), w.text);
+}
+
+// The dashboard's refund prompt. A missing amount means a FULL refund, so an
+// amount that was typed but not understood must never be read as missing.
+section("dashboard — the refund prompt never turns a typed amount into a full refund");
+{
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../public/assets/js/admin.js", import.meta.url), "utf8");
+  const start = src.indexOf("function parseRefundEntry(");
+  const end = src.indexOf("\n}\n", start);
+  ok("parseRefundEntry is in admin.js", start > 0 && end > start);
+  const parse = new Function(src.slice(start, end + 2) + "; return parseRefundEntry;")();
+
+  ok("REFUND alone is the full amount", parse("REFUND").amount_paise === null && !parse("REFUND").error);
+  for (const [typed, paise] of [
+    ["REFUND 200", 20000], ["200 REFUND", 20000], ["REFUND 199.50", 19950],
+    ["REFUND ₹200", 20000], ["REFUND 1,200", 120000], ["REFUND Rs200", 20000],
+    ["REFUND Rs. 1,200", 120000], ["REFUND 200/-", 20000], ["REFUND INR 200", 20000],
+  ]) {
+    const r = parse(typed);
+    ok(`"${typed}" → ₹${paise / 100}`, r.amount_paise === paise && !r.error, JSON.stringify(r));
+  }
+  for (const typed of ["REFUND half", "REFUND 200 300", "REFUND -200", "REFUND 0", "REFUND 2.5.1", "REFUND 200rs please"]) {
+    const r = parse(typed);
+    ok(`"${typed}" refunds nothing`, Boolean(r.error) && r.amount_paise === undefined, JSON.stringify(r));
+  }
+  for (const typed of ["", "refund", "200", "yes"]) {
+    ok(`"${typed}" is not a confirmation`, Boolean(parse(typed).error));
+  }
+  ok("the prompt uses it", /const entry = parseRefundEntry\(typed\)/.test(src));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

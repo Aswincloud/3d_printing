@@ -3,11 +3,23 @@
 (function () {
   const btn = document.getElementById('pay');
   const msg = document.getElementById('msg');
-  if (!btn || !window.Razorpay) return;
-  const cfg = JSON.parse(btn.dataset.cfg || '{}');
-  const say = (t, cls) => { msg.textContent = t; msg.className = 'msg' + (cls ? ' ' + cls : ''); };
+  if (!btn) return;
+  const say = (t, cls) => { if (msg) { msg.textContent = t; msg.className = 'msg' + (cls ? ' ' + cls : ''); } };
+  let cfg = {};
+  try { cfg = JSON.parse(btn.dataset.cfg || '{}'); } catch { /* handled below: nothing to pay with */ }
   btn.addEventListener('click', () => {
+    // checkout.js is a third-party script and can fail to load (offline, a
+    // blocker). The button used to do nothing at all in that case; say so.
+    if (typeof window.Razorpay !== 'function' || !cfg.order_id) {
+      say('Payment couldn’t load. Check your connection and refresh this page to try again.', 'err');
+      return;
+    }
     btn.disabled = true;
+    let rzp;
+    try { rzp = build(); rzp.open(); }
+    catch { btn.disabled = false; say('Payment couldn’t open. Please refresh this page and try again.', 'err'); }
+  });
+  function build() {
     const rzp = new window.Razorpay({
       key: cfg.key, order_id: cfg.order_id, amount: cfg.amount, currency: 'INR',
       name: 'AswinPrints', description: 'Order ' + cfg.receipt,
@@ -31,6 +43,6 @@
       },
     });
     rzp.on('payment.failed', (e) => { btn.disabled = false; say((e?.error?.description || 'The payment did not go through.') + ' You can try again.', 'err'); });
-    rzp.open();
-  });
+    return rzp;
+  }
 })();

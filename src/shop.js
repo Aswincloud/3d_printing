@@ -551,6 +551,14 @@ export async function priceCart(env, rawItems, delivery, couponCode = null, emai
   const discounted = subtotal - discount;
   const shipping = freeShipping ? 0 : shippingFor(discounted, delivery, env);
 
+  // A code worth the whole cart leaves nothing to charge, and Razorpay refuses
+  // an order under ₹1. The preview used to show a ₹0 total and checkout then
+  // failed with "couldn't start the payment — try again", which trying again
+  // never fixed. Say what is actually wrong, at the preview.
+  if (couponRow && discounted + shipping < 100) {
+    return { error: "This code covers the whole order, so there is nothing to pay online. Please contact us to use it." };
+  }
+
   return {
     items,
     subtotal_paise: subtotal,

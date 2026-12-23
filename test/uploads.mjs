@@ -97,6 +97,12 @@ section("upload — refusals");
   }
   ok("nothing was stored for a refused type", env.UPLOADS._store.size === 0);
 
+  // The name arrives percent-encoded in a header; a stray "%" used to throw.
+  const stray = await uploadQuoteFile(new Request("https://x/api/quote/upload", {
+    method: "POST", headers: { "x-file-name": "50%off.stl" }, body: new Uint8Array([1]),
+  }), { UPLOADS: fakeR2() });
+  ok("a name with a stray % is handled, not thrown on", stray.status === 200, String(stray.status));
+
   ok("empty body is refused", (await upload(env, { name: "a.stl", bytes: new Uint8Array(0) })).status === 400);
   ok("a declared size over the cap is refused with 413",
      (await upload(env, { name: "a.stl", length: MAX_UPLOAD_BYTES + 1 })).status === 413);

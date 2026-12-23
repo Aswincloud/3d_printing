@@ -66,6 +66,8 @@ let current = 0;
 // before main.js replaces it).
 const fullSrc = (img) => img.getAttribute('data-full') || img.src;
 
+let lightboxOpener = null;
+
 function openLightbox(index) {
   const items = lbItems();
   if (!items[index]) return;
@@ -73,14 +75,28 @@ function openLightbox(index) {
   const img = items[index].querySelector('img');
   lightboxImg.src = fullSrc(img);
   lightboxImg.alt = img.alt;
-  lightbox.classList.add('active');
+  // Opening, not stepping to the next photo: remember what to give focus back to.
+  if (!lightbox.classList.contains('active')) {
+    lightboxOpener = document.activeElement;
+    lightbox.classList.add('active');
+    // `inert` while closed: it is only faded out, so without it the close,
+    // prev/next and buy buttons of an invisible overlay sat in the tab order.
+    lightbox.inert = false;
+    document.getElementById('lightboxClose')?.focus({ preventScroll: true });
+  }
   document.body.style.overflow = 'hidden';
   if (typeof updateLightboxCaption === 'function') updateLightboxCaption();
   if (typeof updateLightboxBuy === 'function') updateLightboxBuy();
 }
 
 function closeLightbox() {
+  const wasOpen = lightbox.classList.contains('active');
   lightbox.classList.remove('active');
+  if (wasOpen && lightbox.contains(document.activeElement) && lightboxOpener?.isConnected) {
+    lightboxOpener.focus({ preventScroll: true });
+  }
+  lightboxOpener = null;
+  lightbox.inert = true;
   document.body.style.overflow = '';
   // Never leave the buy-choice prompt open: reopening the lightbox on a different
   // product would show a question that was asked about the previous one.
@@ -495,7 +511,12 @@ if (statsEl) statsObserver.observe(statsEl);
 document.querySelectorAll('a[href^="#"]').forEach(a => {
   a.addEventListener('click', e => {
     e.preventDefault();
-    const target = document.querySelector(a.getAttribute('href'));
+    const href = a.getAttribute('href');
+    // A bare "#" (the logo) is not a selector — querySelector('#') throws, after
+    // the default was already prevented, so the click did nothing. It means "top".
+    if (href === '#') { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    let target = null;
+    try { target = document.querySelector(href); } catch { /* not a valid id */ }
     if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 });
@@ -699,6 +720,17 @@ function setQty(id, qty) {
    The button being disabled is a courtesy. priceCart() refuses the order
    regardless, because the API takes a cart from anywhere. */
 
+// Checkout's two flags, declared up here because syncCheckoutGate() below reads
+// them and runs from renderCart() — which is called long before the checkout
+// code further down has been evaluated.
+//
+// checkoutBusy: true from "Pay securely" until the attempt ends.
+// paymentSent:  a payment went through but could not be confirmed here. Pay
+//               stays off until checkout is opened afresh — a live button under
+//               "your payment went through" invites paying for the order twice.
+let checkoutBusy = false;
+let paymentSent = false;
+
 function pzMissing(items) {
   return items
     .map((it) => ({ it, p: catalogue.find((c) => c.id === it.id) }))
@@ -721,14 +753,30 @@ function setPz(id, value) {
   const line = cart.find((it) => it.id === id);
   if (!line) return;
   line.pz = v;
-  writeCart(cart);
+  // Stored directly, NOT through writeCart(): that re-renders the drawer, which
+  // destroys the very input being typed in. See pzField().
+  try {
+    localStorage.setItem(CART_KEY, JSON.stringify(cart));
+    // The account has not seen this yet — it is sent when the field is left. If
+    // the page is reloaded before then, this flag makes the next load push the
+    // local copy up instead of fetching the older one down (adoptServerCart).
+    if (currentUser) localStorage.setItem(CART_DIRTY_KEY, '1');
+  } catch { /* private mode */ }
 }
 
-/* Returns null when the product does not ask. `onDone` re-renders whatever is
-   hosting it, so the checkout button's enabled state tracks the field. Bound on
-   'input' for the state and 'change' for the write, so the cart is not rewritten
-   — and syncCartUp not fired — on every keystroke. */
-function pzField(product, value, onDone) {
+/* Returns null when the product does not ask.
+
+   NOTHING HERE RE-RENDERS THE FIELD'S OWN HOST. It used to: every keystroke
+   called writeCart() (which redraws the drawer) and then the host's render
+   again, so the input was replaced under the cursor — one character went in,
+   focus fell to <body>, and the rest of the word was typed at nothing. On a
+   product where the value is required, that field is what gates Pay.
+
+   'input' stores the value and updates the gate, so the button un-disables as
+   they type. 'change' — once, when they leave the field — is when the account
+   copy is synced and `onCommit` runs, which a host uses to refresh the OTHER
+   place the same line is drawn. */
+function pzField(product, value, onCommit) {
   if (!product.personalise_label) return null;
 
   const wrap = document.createElement('label');
@@ -757,7 +805,13 @@ function pzField(product, value, onDone) {
     // Live, so the Checkout button un-disables as they type rather than only
     // once they click away.
     setPz(product.id, input.value);
-    if (typeof onDone === 'function') onDone();
+    syncCheckoutGate();
+  });
+
+  input.addEventListener('change', () => {
+    // A Buy-now line is not in the cart, so there is nothing to mirror.
+    if (!buyNowItems && typeof syncCartUp === 'function') syncCartUp();
+    if (typeof onCommit === 'function') onCommit();
   });
 
   wrap.append(cap, input);
@@ -781,6 +835,9 @@ function syncCheckoutGate() {
       : `Fill in the details for: ${missing.join(', ')}.`;
   };
   setState(document.getElementById('cartCheckout'), 'cartPzNote', readCart());
+  // Pay belongs to the payment flow while one is running or has just been sent;
+  // re-enabling it from here would undo that (see paymentSent).
+  if (checkoutBusy || paymentSent) return;
   setState(document.getElementById('coSubmit'), 'coPzNote', checkoutItems());
 }
 
@@ -1335,7 +1392,9 @@ function matchesQuery(p, q) {
 
 function visibleProducts() {
   return catalogue.filter((p) =>
-    (shopCategory === 'all' || p.category === shopCategory)
+    // `|| 'other'` to match renderFilters(), which files an uncategorised
+    // product under "Other" — without it that chip counted them and showed none.
+    (shopCategory === 'all' || (p.category || 'other') === shopCategory)
     && inPriceBand(p, shopPriceBand)
     && matchesQuery(p, shopQuery));
 }
@@ -1982,7 +2041,7 @@ function renderCart() {
     info.append(name);
     if (designLine) info.append(designLine);
     info.append(price, qty);
-    const pz = pzField(p, it.pz, renderCart);
+    const pz = pzField(p, it.pz);
     if (pz) info.appendChild(pz);
     row.append(img, info, remove);
     cartBody.appendChild(row);
@@ -2012,18 +2071,37 @@ function renderCart() {
 }
 
 /* ── drawer open/close ─────────────────────────────────────────── */
+// The closed drawer is only slid off-screen, so its buttons stayed in the tab
+// order: a keyboard user tabbed through a Close button, quantity steppers and
+// Checkout that were nowhere on the page. `inert` takes them out (and out of
+// the accessibility tree) while it is closed. Focus moves in on open and goes
+// back to whatever opened it on close.
+let cartOpener = null;
+
 function openCart() {
-  cartDrawer?.classList.add('open');
-  cartDrawer?.setAttribute('aria-hidden', 'false');
+  if (!cartDrawer) return;
+  if (!cartDrawer.classList.contains('open')) cartOpener = document.activeElement;
+  cartDrawer.classList.add('open');
+  cartDrawer.setAttribute('aria-hidden', 'false');
+  cartDrawer.inert = false;
   if (cartOverlay) cartOverlay.hidden = false;
   document.body.style.overflow = 'hidden';
+  document.getElementById('cartClose')?.focus({ preventScroll: true });
 }
 
 function closeCart() {
-  cartDrawer?.classList.remove('open');
-  cartDrawer?.setAttribute('aria-hidden', 'true');
+  if (!cartDrawer) return;
+  const wasOpen = cartDrawer.classList.contains('open');
+  const hadFocus = cartDrawer.contains(document.activeElement);
+  cartDrawer.classList.remove('open');
+  cartDrawer.setAttribute('aria-hidden', 'true');
+  cartDrawer.inert = true;
   if (cartOverlay) cartOverlay.hidden = true;
   document.body.style.overflow = '';
+  // Only when focus was actually in the drawer: closing it on the way into
+  // checkout must not pull focus back to the cart button afterwards.
+  if (wasOpen && hadFocus && cartOpener?.isConnected) cartOpener.focus({ preventScroll: true });
+  cartOpener = null;
 }
 
 cartBtn?.addEventListener('click', openCart);
@@ -2156,7 +2234,8 @@ function renderCoSummary() {
     row.append(l, r);
     el.appendChild(row);
 
-    const pz = pzField(p, it.pz, () => { renderCoSummary(); syncCheckoutGate(); });
+    // The drawer behind this modal draws the same line; keep it in step.
+    const pz = pzField(p, it.pz, () => { if (!buyNowItems) renderCart(); });
     if (pz) {
       const holder = document.createElement('div');
       holder.className = 'co-line co-pz';
@@ -2240,6 +2319,9 @@ async function applyPromo() {
       }),
     });
     const data = await res.json().catch(() => ({}));
+    // The box was edited while this was in flight. Applying the answer now would
+    // discount the order with a code the box no longer shows.
+    if (input.value.trim() !== code) return;
     if (!res.ok) throw new Error(data.error || 'That code could not be applied.');
 
     appliedCoupon = data;
@@ -2257,7 +2339,7 @@ async function applyPromo() {
     }
   } catch (err) {
     clearCoupon();
-    coSetError('co_promo', err.message);
+    if (input.value.trim() === code) coSetError('co_promo', err.message);
   } finally {
     btn.disabled = false;
     btn.textContent = label;
@@ -2368,6 +2450,8 @@ function openCheckout(items = null) {
   if (!checkoutModal) return;
   buyNowItems = items;
   if (!checkoutItems().length) { buyNowItems = null; return; }
+  // A fresh attempt: undo the "Payment sent" state a failed confirmation leaves.
+  if (!checkoutBusy) { paymentSent = false; setCheckoutBusy(false); }
   coClearAll();
   // A coupon applied to a PREVIOUS cart must not carry over: the discount was
   // priced against those items, and "buy now — just this" opens checkout with a
@@ -2391,6 +2475,11 @@ function openCheckout(items = null) {
 
 function closeCheckout() {
   if (!checkoutModal) return;
+  // Not while an order is being created or paid for. Escape, the overlay and ✕
+  // all land here, and closing mid-payment hid the modal while Razorpay still
+  // opened over the bare page — with any error then written into a hidden form.
+  // Every path that ends the attempt clears the flag first.
+  if (checkoutBusy) return;
   checkoutModal.hidden = true;
   checkoutOverlay.hidden = true;
   checkoutModal.setAttribute('aria-hidden', 'true');
@@ -2418,7 +2507,6 @@ document.addEventListener('keydown', (e) => {
 });
 
 /* ── submit → Razorpay ─────────────────────────────────────────── */
-let checkoutBusy = false;
 
 // Razorpay's checkout.js used to be a <script> in index.html, so every visitor
 // paid for it — about 50 requests and ~400KB including the Sentry and telemetry
@@ -2449,7 +2537,7 @@ function loadRazorpay() {
 
 checkoutForm?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (checkoutBusy) return;
+  if (checkoutBusy || paymentSent) return;
   if (!validateCheckout()) return;
 
   const v = (n) => (checkoutForm.querySelector('[name="' + n + '"]')?.value || '').trim();
@@ -2459,7 +2547,12 @@ checkoutForm?.addEventListener('submit', async (e) => {
   // Normally already in flight since openCheckout() kicked it off; this only
   // waits when someone fills the form faster than their connection.
   try {
-    await loadRazorpay();
+    // Raced against a timer: the modal cannot be closed while busy, so a script
+    // request that hangs without failing must not hold it shut indefinitely.
+    await Promise.race([
+      loadRazorpay(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 20000)),
+    ]);
   } catch {
     setCheckoutBusy(false);
     showCoError("Payment couldn't load. Check your connection and try again, or use the quote form.");
@@ -2505,7 +2598,18 @@ checkoutForm?.addEventListener('submit', async (e) => {
 
   setCheckoutBusy(true, 'Opening payment…');
   window.apTrack?.('pay_click', { receipt: data.receipt });
-  openRazorpay(data, v('co_name'), v('co_email'), v('co_phone'));
+  // Decided NOW, from what was just ordered — not read again after the payment,
+  // by which time the override may have been cleared (see verifyPayment).
+  data.was_buy_now = Boolean(buyNowItems);
+  try {
+    openRazorpay(data, v('co_name'), v('co_email'), v('co_phone'));
+  } catch (err) {
+    // Razorpay's constructor or open() threw. Without this the form stayed
+    // disabled on "Opening payment…" until the page was reloaded.
+    console.error('razorpay open failed', err);
+    setCheckoutBusy(false);
+    showCoError("Payment couldn't open. Please try again, or use the quote form.");
+  }
 });
 
 function setCheckoutBusy(busy, label) {
@@ -2564,7 +2668,11 @@ async function verifyPayment(response, orderData) {
     // just this item" checkout deliberately leaves the cart alone, and wiping it
     // here would delete items the customer was never charged for and did not
     // choose to remove.
-    if (!buyNowItems) writeCart([]);
+    //
+    // From the flag set when the order was placed, not from buyNowItems: that
+    // override is cleared whenever the modal closes, and reading it here once
+    // emptied a cart of things that were never bought.
+    if (!orderData.was_buy_now) writeCart([]);
     // The thank-you page: a real URL after a real purchase, which is what Google
     // Ads counts a conversion on. replace(), so Back doesn't return to checkout.
     // Same-origin path from our own server, checked before use.
@@ -2577,6 +2685,12 @@ async function verifyPayment(response, orderData) {
     showReceipt(out.receipt, orderData);
   } catch (err) {
     setCheckoutBusy(false);
+    // Razorpay only calls the handler after a successful payment, so the money
+    // HAS moved; only our confirmation failed. Leave Pay disabled: a live "Pay
+    // securely" under this message invites paying for the same order twice.
+    paymentSent = true;
+    if (coSubmit) coSubmit.disabled = true;
+    if (coSubmitLabel) coSubmitLabel.textContent = 'Payment sent';
     // The money may well have left their account, so never imply it didn't.
     showCoError(
       'Your payment went through but we couldn\'t confirm it here. ' +

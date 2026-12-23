@@ -17,7 +17,7 @@
 // The bucket is `3dprints-uploads` (wrangler.toml). Retention is a lifecycle
 // rule on the bucket, set in the Cloudflare dashboard, not code here.
 
-import { json, bad } from "./lib.js";
+import { json, bad, safeDecode } from "./lib.js";
 
 // What the form's accept= attribute lists, and nothing else. Checked by
 // extension, since a browser's Content-Type for .stl or .3mf is whatever it
@@ -61,7 +61,8 @@ export async function uploadQuoteFile(request, env) {
     return bad("File uploads aren't available right now — send the file by email instead.", 503);
   }
 
-  const rawName = decodeURIComponent(request.headers.get("x-file-name") || "");
+  // safeDecode: a name with a stray "%" used to throw here and answer 500.
+  const rawName = safeDecode(request.headers.get("x-file-name") || "");
   const name = safeFileName(rawName);
   const ext = extensionOf(name);
   if (!ALLOWED_EXTENSIONS.has(ext)) {

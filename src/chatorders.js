@@ -66,7 +66,10 @@ export async function chatOrdersHandler(request, env) {
     return bad("bad request", 400);
   }
 
-  if (Math.abs(now() - Number(body?.ts || 0)) > MAX_SKEW_MS) {
+  // isFinite first: a non-numeric ts is NaN, and NaN > x is false, which would
+  // wave the request through the replay window. Same guard as chatcoupons.js.
+  const skew = Math.abs(now() - Number(body?.ts || 0));
+  if (!Number.isFinite(skew) || skew > MAX_SKEW_MS) {
     return bad("unauthorized", 401);
   }
 

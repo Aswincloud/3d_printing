@@ -71,13 +71,26 @@ export async function unsign(signed, secret) {
   return diff === 0 ? value : null;
 }
 
+// decodeURIComponent throws a URIError on a stray "%" ("100%", "%E0%A4%A").
+// Cookies and header values are written by whoever sent the request — including
+// other sites on the parent domain, whose cookies arrive here too — so one
+// malformed value must not turn every request that carries it into a 500. The
+// raw text is returned instead: it will simply fail whatever check comes next.
+export function safeDecode(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return String(value ?? "");
+  }
+}
+
 // ── cookies ───────────────────────────────────────────────────────
 export function parseCookies(req) {
   const out = {};
   const h = req.headers.get("cookie") || "";
   h.split(";").forEach((p) => {
     const i = p.indexOf("=");
-    if (i > 0) out[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim());
+    if (i > 0) out[p.slice(0, i).trim()] = safeDecode(p.slice(i + 1).trim());
   });
   return out;
 }

@@ -22,7 +22,8 @@
     "test:photos": "node test/browser/hero-photos.mjs",
     "test:fireworks": "node test/browser/offer-fireworks.mjs",
     "test:keychain": "node test/browser/keychain-designer.mjs",
-    "test:print": "node test/browser/dashboard-print.mjs"
+    "test:print": "node test/browser/dashboard-print.mjs",
+    "test:storefront": "node test/browser/storefront-input.mjs"
   },
   "devDependencies": {
     "playwright": "^1.66.0",
