@@ -140,6 +140,19 @@ section("styles");
   ok("an unknown style is refused", designId({ text: "A", font: "script", base: "red", style: "spaceship" }) === null);
   const enc = (a) => "kc~" + Buffer.from(JSON.stringify(a)).toString("base64url");
   ok("a hand-made id with an unknown style is refused", parseDesign(enc(["A", "script", "red", "red", "spaceship", "red"])) === null);
+  // The id is caller-supplied JSON. A field that is an object with a broken
+  // toString made the colour lookup throw, which priceCart surfaced as a 500.
+  for (const [label, fields] of [
+    ["an object for the ink colour", ["A", "script", "red", { toString: 1 }]],
+    ["an object for the font", ["A", { toString: 1 }, "red", "red"]],
+    ["an object for the text", [{ toString: 1 }, "script", "red", "red"]],
+    ["a number for the text", [7, "script", "red", "red"]],
+    ["null for the accent", ["A", "script", "red", "red", "double", null]],
+  ]) {
+    let out = "threw";
+    try { out = parseDesign(enc(fields)); } catch { /* reported below */ }
+    ok(`refused without throwing: ${label}`, out === null, String(out));
+  }
   ok("5 fields is refused", parseDesign(enc(["A", "script", "red", "red", "bubble"])) === null);
   ok("a style with no accent part ignores a sent accent (no hidden third colour)",
      parseDesign(designId({ text: "A", font: "script", base: "red", style: "bubble", accent: "gold" }))?.accent === "red");

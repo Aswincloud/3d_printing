@@ -58,6 +58,12 @@ section("recordActivity — only well-formed events are stored");
   ok("qty is clamped to 100", rows(db).at(-1).qty === 100);
   await recordActivity(env, { sid: SID, kind: "cart_add", product_id: "p1", qty: "5" });
   ok("a non-integer qty is dropped to null", rows(db).at(-1).qty === null);
+  // A one-element array stringifies to a valid receipt. It used to pass the
+  // pattern and reach the database as an array, which cannot be bound: a 500.
+  let threw = false, r = null;
+  try { r = await recordActivity(env, { sid: SID, kind: "pay_click", receipt: ["AP-aaaaaaaa"] }); } catch { threw = true; }
+  ok("a receipt that is not a string does not throw", !threw && r?.status === 200);
+  ok("…and is stored without a receipt", rows(db).at(-1).kind === "pay_click" && rows(db).at(-1).receipt === null);
   await recordActivity(env, { sid: SID, kind: "view", user_id: "u1", name: "x", email: "x@y.z", phone: "999" }, null);
   const last = rows(db).at(-1);
   ok("a user_id in the body is ignored", last.user_id === null);

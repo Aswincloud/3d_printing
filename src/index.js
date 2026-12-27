@@ -467,8 +467,16 @@ async function api(request, env, url, ctx) {
   // Always a plain object. `null`, `7`, `"x"` and `[…]` are all valid JSON, so
   // the catch alone did not cover them — and handlers that read `body.name` or
   // test `"status" in body` threw on them, answering 500 instead of a 400.
+  //
+  // The reviver closes the same hole one level down. Handlers coerce fields with
+  // String(v), which is total for everything JSON can express except one shape:
+  // an object carrying its own non-callable "toString" or "valueOf", e.g.
+  // {"name":{"toString":1}}. String() throws on that, and several public routes
+  // answered 500 for it. Dropping those two keys while parsing makes String()
+  // safe on any value in the body, in every handler at once, instead of relying
+  // on each one to remember a typeof check.
   const parsed = (m === "POST" || m === "PUT" || m === "PATCH")
-    ? await request.json().catch(() => null)
+    ? await request.text().then((raw) => JSON.parse(raw, plainValues)).catch(() => null)
     : null;
   const body = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
 
@@ -692,6 +700,11 @@ async function api(request, env, url, ctx) {
 // main.js at deploy time) and fired a repository_dispatch to trigger a
 // workflow that sent the mail. Anyone who viewed source could extract that
 // token and trigger workflows. Now the secret is server-side only.
+
+// JSON.parse reviver for request bodies: see the note where it is used in api().
+// No legitimate field anywhere in this API is called toString or valueOf.
+const plainValues = (key, value) =>
+  (key === "toString" || key === "valueOf" ? undefined : value);
 
 const MAX = { name: 100, email: 160, phone: 30, type: 60, desc: 3000, file: 300, ref: 300 };
 const clip = (v, n) => String(v ?? "").trim().slice(0, n);

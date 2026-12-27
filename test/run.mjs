@@ -287,6 +287,55 @@ section("a JSON body that is not an object is a 400, not a 500");
   }
 }
 
+// One level down from the block above. Handlers coerce fields with String(v),
+// which throws on exactly one thing JSON can express: an object whose own
+// "toString" or "valueOf" is not a function. The router strips those two keys as
+// it parses, so no handler has to remember a typeof check.
+section("a field that cannot be turned into a string never reaches the 500 handler");
+{
+  const { default: worker } = await import("../src/index.js");
+  // One product exists, so the review route gets past its lookup; nothing else does.
+  const prepare = (sql) => {
+    const stmt = { bind() { return stmt; }, async run() { return { meta: { changes: 1 } }; },
+                   async first() { return /FROM products/.test(sql) ? { id: "p1", slug: "bird", name: "Bird" } : null; },
+                   async all() { return { results: [] }; } };
+    return stmt;
+  };
+  const env = { RESEND_API_KEY: "k", OWNER_EMAIL: "owner@example.com", SESSION_SECRET: "s".repeat(32),
+                RAZORPAY_KEY_ID: "rzp_test", RAZORPAY_KEY_SECRET: "x", DB: { prepare } };
+  const bomb = { toString: 1 };
+  const deep = { valueOf: null, toString: { toString: 1 } };
+  const kc = (fields) => "kc~" + btoa(JSON.stringify(fields)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const errors = [];
+  const realError = console.error, realWarn = console.warn, realFetch = globalThis.fetch;
+  console.error = (...a) => errors.push(a.join(" "));
+  console.warn = () => {};
+  globalThis.fetch = async () => new Response('{"id":"m"}');
+  try {
+    for (const [path, body] of [
+      ["/api/quote", { name: bomb, email: "a@example.com", type: "Figurine", qty: 1, desc: "A small figurine of my dog." }],
+      ["/api/quote", { name: "Priya", email: "a@example.com", type: deep, qty: 1, desc: [bomb] }],
+      ["/api/reviews", { slug: "bird", rating: 5, name: "Priya", body: bomb }],
+      ["/api/reviews", { slug: bomb, rating: 5, name: bomb, body: bomb, website: bomb }],
+      ["/api/orders/verify", { razorpay_order_id: bomb, razorpay_payment_id: 1, razorpay_signature: 2 }],
+      ["/api/orders", { customer: { name: bomb, email: bomb, phone: deep, addr_line: bomb, addr_pin: bomb }, items: [{ product_id: bomb, qty: bomb }] }],
+      ["/api/track", { receipt: bomb, contact: deep }],
+      ["/api/auth/code", { email: bomb }],
+      ["/api/auth/code/verify", { email: "a@example.com", code: bomb }],
+      ["/api/coupon/check", { items: [{ product_id: bomb, qty: 1, personalisation: bomb }], code: bomb, email: bomb }],
+      ["/api/coupon/check", { items: [{ product_id: kc(["A", "script", "red", bomb]), qty: 1 }] }],
+    ]) {
+      const res = await worker.fetch(new Request("https://x" + path, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      }), env, { waitUntil() {}, passThroughOnException() {} });
+      // Not "is a 400": a coerced value is just an odd string, and some of these
+      // are accepted as one. The claim is narrower — the handler ran to completion.
+      ok(`POST ${path} ${JSON.stringify(body).slice(0, 48)}… → ${res.status}`, res.status < 500, String(res.status));
+    }
+  } finally { console.error = realError; console.warn = realWarn; globalThis.fetch = realFetch; }
+  ok("none of them reached the router's catch-all", !errors.some((e) => e.startsWith("api error")), errors.find((e) => e.startsWith("api error")) || "");
+}
+
 // ── summary ───────────────────────────────────────────────────────
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
