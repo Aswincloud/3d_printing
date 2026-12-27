@@ -58,15 +58,20 @@ function fakeAssets(manifest) {
 
 // Just enough D1 for one table.
 function fakeDB(rows = [], { throwOnSelect = false } = {}) {
-  const db = { rows };
+  const db = { rows, sql: [] };
   return {
     _db: db,
     prepare(sql) {
+      db.sql.push(sql);
       return {
         bind(...args) { this._args = args; return this; },
         async all() {
           if (throwOnSelect) throw new Error("no such table: gallery_images");
           return { results: [...db.rows].sort((a, b) => b.created_at - a.created_at) };
+        },
+        async first() {
+          if (throwOnSelect) throw new Error("no such table: gallery_images");
+          return db.rows.find((r) => r.file === this._args[0]) || null;
         },
         async run() {
           const [file, key, bytes, hash, content_type, actor, created_at] = this._args;
@@ -252,6 +257,25 @@ section("create-only: this token must never be able to replace a photo");
 
   const upper = await upload(env, { name: "GTA_COMIC_PANEL.JPG" });
   ok("the collision check is not case-dodgeable", upper.status === 409, String(upper.status));
+}
+
+section("the name check does not read the whole table");
+// D1 bills by rows read. Listing every photo to check one name made each upload
+// cost thousands of reads, growing with every photo already there.
+{
+  const env = envWith();
+  await upload(env, { name: "cheap.jpg" });
+  const selects = env.DB._db.sql.filter((q) => /^\s*SELECT/i.test(q));
+  ok("one select per upload", selects.length === 1, String(selects.length));
+  ok("and it looks up a single name", selects.every((q) => /WHERE file = \?/.test(q)), selects.join(" | "));
+
+  // An unanswered check must not be read as "the name is free".
+  const down = envWith({ db: fakeDB([], { throwOnSelect: true }) });
+  await down.UPLOADS.put("gallery/kept.jpg", new Uint8Array([1]), {});
+  const res = await upload(down, { name: "kept.jpg" });
+  ok("a failed check → 503", res.status === 503, String(res.status));
+  ok("and the stored photo is untouched",
+     down.UPLOADS._store.get("gallery/kept.jpg").bytes.length === 1);
 }
 
 section("what is refused");

@@ -122,6 +122,26 @@ async function readUploadedImages(env) {
   }
 }
 
+// Is this one name already taken, by an upload or a committed file?
+//
+// The upload route used to answer this by building the whole merged list. D1
+// bills by rows READ, and that list reads every row in gallery_images about
+// twice (once for the index, once for the row), so each photo cost ~5,500 reads
+// at 2,783 photos and a batch of 637 used most of a day's free allowance. `file`
+// is the primary key, so asking for the one name costs a row at most, however
+// many photos there are.
+//
+// Unlike readUploadedImages() this lets a D1 error through. "Could not check" is
+// not "no", and treating it as "no" would let an upload overwrite a photo.
+async function imageNameTaken(env, file) {
+  const row = await env.DB.prepare(
+    `SELECT file FROM gallery_images WHERE file = ?`
+  ).bind(file).first();
+  if (row) return true;
+  const manifest = await readStaticManifest(env);
+  return Boolean(manifest?.images.some((i) => i.file === file));
+}
+
 // The union, in the manifest's own shape, so a caller cannot tell which source a
 // photo came from.
 //
@@ -230,8 +250,14 @@ export async function uploadGalleryImage(request, env, actor = "owner") {
   // Checked against BOTH sources. The manifest matters more than the bucket
   // here: a committed file of the same name would be served by the [assets]
   // binding and the R2 object would be dead weight nobody could ever fetch.
-  const existing = await galleryImages(env);
-  if (existing?.images?.some((i) => i.file === file)) {
+  let taken;
+  try {
+    taken = await imageNameTaken(env, file);
+  } catch (e) {
+    console.error("gallery name check failed", file, e?.message || e);
+    return bad("Couldn't check whether that name is in use. Nothing was stored. Try again.", 503);
+  }
+  if (taken) {
     return bad(`${file} already exists. Upload it under a different name.`, 409);
   }
 
