@@ -687,5 +687,49 @@ section("admin — a code limited to products");
   ok("an unscoped code lists none", Array.isArray(byCode.OTHER.products) && byCode.OTHER.products.length === 0);
 }
 
+// ── which orders count toward a code's totals ─────────────────────
+//
+// The aggregation tests above hand listCoupons() a ready-made totals row, so they
+// never run the query that produces it. That query filtered on ('paid','shipped'),
+// written before in_production, ready and delivered existed (migration 0021): an
+// order left its coupon's totals when printing started, came back when it shipped,
+// and left for good on delivery. Real SQLite with every migration, so the WHERE
+// clause under test is the real one.
+section("listCoupons() — every paid stage counts, on a real database");
+{
+  const { DatabaseSync } = await import("node:sqlite");
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const db = new DatabaseSync(":memory:");
+  for (const f of readdirSync(new URL("../migrations/", import.meta.url)).filter((f) => f.endsWith(".sql")).sort()) {
+    db.exec(readFileSync(new URL(`../migrations/${f}`, import.meta.url), "utf8"));
+  }
+  const wrap = (sql, args = []) => ({
+    bind: (...a) => wrap(sql, a),
+    async first() { return db.prepare(sql).get(...args) ?? null; },
+    async all() { return { results: db.prepare(sql).all(...args) }; },
+  });
+  const env = { DB: { prepare: (sql) => wrap(sql) } };
+
+  db.prepare(`INSERT INTO coupons (id, code, kind, value, created_at, updated_at) VALUES ('c1','STAGES','fixed',5000,1,1)`).run();
+  const order = db.prepare(
+    `INSERT INTO orders (id, receipt, status, subtotal_paise, shipping_paise, total_paise, delivery,
+                         cust_name, cust_email, cust_phone, created_at, coupon_code, discount_paise)
+     VALUES (?,?,?,?,0,?,'ship','Priya','priya@example.com','9876543210',?,?,5000)`);
+  const STAGES = ["paid", "in_production", "ready", "shipped", "delivered"];
+  const NOT_MONEY = ["pending", "failed", "cancelled", "refunded"];
+  // Each order's total is a distinct power of two (in rupees), so the sum says
+  // exactly which rows were counted, not just how many.
+  [...STAGES, ...NOT_MONEY].forEach((status, i) => {
+    const total = (1 << i) * 100;
+    order.run(`o${i}`, `AP-0000000${i}`, status, total + 5000, total, 1000 + i, "STAGES");
+  });
+
+  const c = (await (await listCoupons(env)).json()).coupons.find((x) => x.code === "STAGES");
+  ok("all five paid stages are counted", c.paid_orders === STAGES.length, String(c.paid_orders));
+  ok("revenue is the sum of exactly those five", c.revenue_paise === (1 + 2 + 4 + 8 + 16) * 100, String(c.revenue_paise));
+  ok("pending, failed, cancelled and refunded give nothing away", c.given_away_paise === STAGES.length * 5000, String(c.given_away_paise));
+  ok("last used is the newest counted order, not a refunded one", c.last_used_at === 1000 + STAGES.length - 1, String(c.last_used_at));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
