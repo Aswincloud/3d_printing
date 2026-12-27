@@ -46,8 +46,24 @@ export async function customerOrder(env, o) {
 const VISIBLE = new Set(["paid", "in_production", "ready", "shipped", "delivered", "cancelled", "refunded"]);
 const NOT_FOUND = () => bad("We couldn't find an order with those details. Check the order number (it starts with AP-) and use the email or phone you checked out with.", 404);
 
+// An order number as people actually type it. The confirmation email shows
+// "AP-1a2b3c4d"; what arrives here is that, or "ap 1a2b3c4d" from a phone
+// keyboard that swallowed the hyphen, "#AP-1A2B3C4D" copied with its hash, or
+// just "1a2b3c4d". Each of those used to get "we couldn't find an order", which
+// reads as "your order does not exist" to someone who has paid.
+//
+// Punctuation and spaces are dropped and the prefix is optional; the eight hex
+// digits are not negotiable. "p" is not a hex digit, so a leading "ap" can only
+// ever be the prefix. Returns "" for anything that is not one order number.
+export function normaliseReceipt(raw) {
+  if (typeof raw !== "string") return "";
+  const s = raw.slice(0, 40).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const hex = s.startsWith("ap") ? s.slice(2) : s;
+  return /^[0-9a-f]{8}$/.test(hex) ? "AP-" + hex : "";
+}
+
 export async function trackLookup(env, body) {
-  const receipt = String(body?.receipt || "").trim().toLowerCase().replace(/^ap-/, "AP-");
+  const receipt = normaliseReceipt(body?.receipt);
   const contact = String(body?.contact || "").trim();
   if (!RECEIPT_RE.test(receipt) || !contact || contact.length > 200) return NOT_FOUND();
 
