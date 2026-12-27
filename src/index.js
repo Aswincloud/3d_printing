@@ -428,6 +428,26 @@ async function api(request, env, url, ctx) {
   const p = url.pathname;
   const m = request.method;
 
+  // Refuse an oversized body on its declared length, before any handler reads a
+  // byte of it. Covers the signed routes below as well: they must read the whole
+  // body to check its signature, so without this an unsigned caller decides how
+  // much memory that check costs. The two upload routes enforce their own, much
+  // larger, limits and are not in this map.
+  const limit = bodyLimit(p);
+  if (limit !== null && Number(request.headers.get("content-length") || 0) > limit) {
+    return tooLarge();
+  }
+
+  // The declared length is only a promise, and a chunked body declares none. The
+  // signed handlers below call request.text() themselves, so the body is read
+  // here under the same cap and handed on as an identical request: same method,
+  // same headers, the same bytes. Their signature checks see no difference.
+  if (limit === MAX_BODY.signed && m === "POST") {
+    const bytes = await readCapped(request, limit);
+    if (bytes === null) return tooLarge();
+    request = new Request(request.url, { method: m, headers: request.headers, body: bytes });
+  }
+
   // Routes needing the RAW body must be dispatched before anything parses it.
   // Razorpay's webhook HMAC is computed over the exact bytes sent, so
   // re-serialising a parsed object breaks verification.
@@ -475,9 +495,15 @@ async function api(request, env, url, ctx) {
   // answered 500 for it. Dropping those two keys while parsing makes String()
   // safe on any value in the body, in every handler at once, instead of relying
   // on each one to remember a typeof check.
-  const parsed = (m === "POST" || m === "PUT" || m === "PATCH")
-    ? await request.text().then((raw) => JSON.parse(raw, plainValues)).catch(() => null)
-    : null;
+  //
+  // Read through readCapped rather than request.json(), for the reason given at
+  // the top of this function: the body is counted as it arrives.
+  let parsed = null;
+  if (m === "POST" || m === "PUT" || m === "PATCH") {
+    const bytes = await readCapped(request, limit ?? MAX_BODY.public);
+    if (bytes === null) return tooLarge();
+    try { parsed = JSON.parse(new TextDecoder().decode(bytes), plainValues); } catch { parsed = null; }
+  }
   const body = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
 
   if (p === "/api/products" && m === "GET") return listProducts(env);
@@ -700,6 +726,59 @@ async function api(request, env, url, ctx) {
 // main.js at deploy time) and fired a repository_dispatch to trigger a
 // workflow that sent the mail. Anyone who viewed source could extract that
 // token and trigger workflows. Now the secret is server-side only.
+
+// ── request body size ─────────────────────────────────────────────
+//
+// Nothing bounded a JSON body. The platform accepts 100 MB, request.text() holds
+// all of it in memory, and most of these routes are public — several of them not
+// rate limited at all. The numbers are generous multiples of the largest body
+// each group can legitimately send, so they are a ceiling on abuse and never a
+// limit a real request meets:
+//
+//   public   a full cart is the largest: 100 lines, each a product id and a
+//            120-character personalisation that JSON may escape to six bytes a
+//            character — about 80 KB. A quote is under 20 KB.
+//   admin    a bulk edit of 200 products, each with a 2,000-character
+//            description, escaped the same way: about 2.4 MB.
+//   signed   Razorpay and WhatsApp webhooks and the bot's calls are a few KB.
+//            Deliberately loose: a refused webhook is a missed payment.
+const MAX_BODY = { public: 256 * 1024, admin: 4 * 1024 * 1024, signed: 1024 * 1024 };
+
+// The routes that take a file rather than JSON, and police their own size.
+const UPLOAD_ROUTES = new Set(["/api/quote/upload", "/api/admin/gallery/upload"]);
+
+function bodyLimit(path) {
+  if (UPLOAD_ROUTES.has(path)) return null;
+  if (path.startsWith("/api/admin/")) return MAX_BODY.admin;
+  if (path.startsWith("/api/webhook/") || path.startsWith("/api/chat/")
+      || path.startsWith("/api/sync/")) return MAX_BODY.signed;
+  return MAX_BODY.public;
+}
+
+const tooLarge = () => bad("That request is too large.", 413);
+
+// The body's bytes, or null once it has run past `limit`. Stops reading at that
+// point instead of buffering the rest to find out how big it was.
+async function readCapped(request, limit) {
+  if (!request.body) return new Uint8Array(0);
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) { bytes.set(c, at); at += c.byteLength; }
+  return bytes;
+}
 
 // JSON.parse reviver for request bodies: see the note where it is used in api().
 // No legitimate field anywhere in this API is called toString or valueOf.
