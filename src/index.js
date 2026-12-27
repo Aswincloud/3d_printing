@@ -5,7 +5,7 @@
 // ~/projects/invoicer, which runs this config in production.
 
 import { json, bad, isEmail, sendEmail, ownerCopy, now, rupees } from "./lib.js";
-import { withSecurityHeaders, rateLimit } from "./security.js";
+import { withSecurityHeaders, rateLimit, crossSiteWrite } from "./security.js";
 import { isProductPath, productPage } from "./productpage.js";
 import { payPendingPage } from "./paypending.js";
 import { thankYouPage } from "./thankyou.js";
@@ -67,6 +67,12 @@ export default {
       try {
         // Rate limit before any handler runs, so a limited request costs us
         // nothing downstream — no D1 read, no Razorpay call, no email.
+        // A write that a browser says came from another origin goes no further.
+        // First, because it is a header comparison and nothing else: a refused
+        // request should not even spend a rate-limit token.
+        const refused = crossSiteWrite(request, env, url);
+        if (refused) return withSecurityHeaders(refused);
+
         const limited = await rateLimit(request, env, url);
         if (limited) return withSecurityHeaders(limited);
 
