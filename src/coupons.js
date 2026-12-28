@@ -373,8 +373,13 @@ export async function listCoupons(env) {
   // 37 orders gave away ₹4,200 and brought in ₹31,000 — which is the number that
   // decides whether a promo was worth running.
   //
-  // Counted from PAID orders only (paid or shipped): a pending order is money
-  // that has not arrived, and including it would overstate both figures.
+  // Counted from PAID orders only: a pending order is money that has not
+  // arrived, and including it would overstate both figures.
+  //
+  // "Paid" is every stage from paid to delivered. This list read ('paid','shipped')
+  // from before the in_production / ready / delivered stages existed, so an order
+  // dropped out of its coupon's totals the moment printing started and again once
+  // it was delivered: a code's revenue shrank as its orders were fulfilled.
   const { results: totals } = await env.DB.prepare(
     `SELECT coupon_code,
             COUNT(*) AS orders,
@@ -382,7 +387,7 @@ export async function listCoupons(env) {
             COALESCE(SUM(total_paise), 0) AS revenue_paise,
             MAX(created_at) AS last_used
        FROM orders
-      WHERE coupon_code IS NOT NULL AND status IN ('paid','shipped')
+      WHERE coupon_code IS NOT NULL AND status IN ('paid','in_production','ready','shipped','delivered')
       GROUP BY coupon_code`
   ).all();
 

@@ -36,7 +36,9 @@ export async function recordActivity(env, body, userId = null) {
   const qty = Number.isInteger(body?.qty) ? Math.max(1, Math.min(100, body.qty)) : null;
 
   let receipt = null;
-  if (kind === "pay_click" && RECEIPT_RE.test(String(body?.receipt || ""))) {
+  // typeof first: a one-element array stringifies to a valid receipt and passed
+  // the pattern, then reached D1 as an array, which it refuses to bind (a 500).
+  if (kind === "pay_click" && typeof body?.receipt === "string" && RECEIPT_RE.test(body.receipt)) {
     const o = await env.DB.prepare(`SELECT receipt FROM orders WHERE receipt = ? AND created_at > ?`)
       .bind(body.receipt, now() - RECEIPT_WINDOW_MS).first();
     receipt = o?.receipt || null;

@@ -2,7 +2,7 @@
 // Real SQLite with every migration applied.
 import { DatabaseSync } from "node:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
-import { trackLookup, trackByToken, trackPage, orderHtml } from "../src/track.js";
+import { trackLookup, trackByToken, trackPage, orderHtml, normaliseReceipt } from "../src/track.js";
 import { trackingUrlFor } from "../src/lib.js";
 
 let pass = 0, fail = 0;
@@ -51,6 +51,30 @@ section("lookup needs the receipt AND the matching email or phone");
   [st] = await look("AP-dd5b35c7", "09494 954 548"); ok("phone with 0 and spaces", st === 200);
   [st] = await look("ap-DD5B35C7", "+919494954548"); ok("receipt in any case", st === 200);
   [st] = await look(" AP-dd5b35c7 ", " surendra@example.com "); ok("surrounding spaces ignored", st === 200);
+  // The ways an order number really gets typed. Each was a "not found" before.
+  for (const [label, typed] of [
+    ["without the AP- prefix", "dd5b35c7"],
+    ["a space instead of the hyphen", "AP dd5b35c7"],
+    ["no separator at all", "apdd5b35c7"],
+    ["copied with a leading #", "#AP-DD5B35C7"],
+    ["spaced into groups", "AP - dd5b 35c7"],
+    ["a trailing full stop", "AP-dd5b35c7."],
+  ]) {
+    [st, b] = await look(typed, "surendra@example.com");
+    ok(`receipt ${label}`, st === 200 && b.order.receipt === "AP-dd5b35c7", String(st));
+  }
+  [st, b] = await look("1F269C8D", "surendra@example.com");
+  ok("a legacy upper-case receipt, typed without the prefix", st === 200 && b.order.receipt === "AP-1F269C8D", String(st));
+  // Forgiving about punctuation, not about the number.
+  for (const [label, typed] of [
+    ["seven digits", "AP-dd5b35c"], ["nine digits", "AP-dd5b35c70"], ["a non-hex digit", "AP-dd5b35cz"],
+    ["two numbers at once", "AP-dd5b35c7 AP-aaaaaaaa"], ["words around it", "order AP-dd5b35c7"],
+    ["empty", ""], ["only the prefix", "AP-"], ["an object", { toString: null }], ["an array of two", ["AP-dd5b35c7", "x"]],
+  ]) {
+    let out = "threw";
+    try { out = normaliseReceipt(typed); } catch { /* reported below */ }
+    ok(`not an order number: ${label}`, out === "", String(out));
+  }
   // Orders paid through a quotation used to be stored with an UPPER-case receipt.
   [st, b] = await look("AP-1F269C8D", "surendra@example.com");
   ok("a legacy upper-case receipt is found", st === 200 && b.order.receipt === "AP-1F269C8D", String(st));

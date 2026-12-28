@@ -117,6 +117,10 @@ export function parseDesign(id) {
   let arr;
   try { arr = JSON.parse(unb64url(id.slice(KC_PREFIX.length))); } catch { return null; }
   if (!Array.isArray(arr) || (arr.length !== 4 && arr.length !== 6)) return null;
+  // Every field is a string in an id this site minted. The id is caller-supplied
+  // JSON, so anything else (an object, a number) is refused here rather than being
+  // handed to the lookups below, where an object key throws instead of missing.
+  if (!arr.every((v) => typeof v === "string")) return null;
   const v = validDesign({ text: arr[0], font: arr[1], base: arr[2], ink: arr[3], style: arr[4], accent: arr[5] });
   if (!v || designId(v) !== id) return null;
   return v;

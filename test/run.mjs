@@ -287,6 +287,148 @@ section("a JSON body that is not an object is a 400, not a 500");
   }
 }
 
+// One level down from the block above. Handlers coerce fields with String(v),
+// which throws on exactly one thing JSON can express: an object whose own
+// "toString" or "valueOf" is not a function. The router strips those two keys as
+// it parses, so no handler has to remember a typeof check.
+section("a field that cannot be turned into a string never reaches the 500 handler");
+{
+  const { default: worker } = await import("../src/index.js");
+  // One product exists, so the review route gets past its lookup; nothing else does.
+  const prepare = (sql) => {
+    const stmt = { bind() { return stmt; }, async run() { return { meta: { changes: 1 } }; },
+                   async first() { return /FROM products/.test(sql) ? { id: "p1", slug: "bird", name: "Bird" } : null; },
+                   async all() { return { results: [] }; } };
+    return stmt;
+  };
+  const env = { RESEND_API_KEY: "k", OWNER_EMAIL: "owner@example.com", SESSION_SECRET: "s".repeat(32),
+                RAZORPAY_KEY_ID: "rzp_test", RAZORPAY_KEY_SECRET: "x", DB: { prepare } };
+  const bomb = { toString: 1 };
+  const deep = { valueOf: null, toString: { toString: 1 } };
+  const kc = (fields) => "kc~" + btoa(JSON.stringify(fields)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const errors = [];
+  const realError = console.error, realWarn = console.warn, realFetch = globalThis.fetch;
+  console.error = (...a) => errors.push(a.join(" "));
+  console.warn = () => {};
+  globalThis.fetch = async () => new Response('{"id":"m"}');
+  try {
+    for (const [path, body] of [
+      ["/api/quote", { name: bomb, email: "a@example.com", type: "Figurine", qty: 1, desc: "A small figurine of my dog." }],
+      ["/api/quote", { name: "Priya", email: "a@example.com", type: deep, qty: 1, desc: [bomb] }],
+      ["/api/reviews", { slug: "bird", rating: 5, name: "Priya", body: bomb }],
+      ["/api/reviews", { slug: bomb, rating: 5, name: bomb, body: bomb, website: bomb }],
+      ["/api/orders/verify", { razorpay_order_id: bomb, razorpay_payment_id: 1, razorpay_signature: 2 }],
+      ["/api/orders", { customer: { name: bomb, email: bomb, phone: deep, addr_line: bomb, addr_pin: bomb }, items: [{ product_id: bomb, qty: bomb }] }],
+      ["/api/track", { receipt: bomb, contact: deep }],
+      ["/api/auth/code", { email: bomb }],
+      ["/api/auth/code/verify", { email: "a@example.com", code: bomb }],
+      ["/api/coupon/check", { items: [{ product_id: bomb, qty: 1, personalisation: bomb }], code: bomb, email: bomb }],
+      ["/api/coupon/check", { items: [{ product_id: kc(["A", "script", "red", bomb]), qty: 1 }] }],
+    ]) {
+      const res = await worker.fetch(new Request("https://x" + path, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      }), env, { waitUntil() {}, passThroughOnException() {} });
+      // Not "is a 400": a coerced value is just an odd string, and some of these
+      // are accepted as one. The claim is narrower — the handler ran to completion.
+      ok(`POST ${path} ${JSON.stringify(body).slice(0, 48)}… → ${res.status}`, res.status < 500, String(res.status));
+    }
+  } finally { console.error = realError; console.warn = realWarn; globalThis.fetch = realFetch; }
+  ok("none of them reached the router's catch-all", !errors.some((e) => e.startsWith("api error")), errors.find((e) => e.startsWith("api error")) || "");
+}
+
+// Nothing used to bound a JSON body: the platform takes 100 MB and the router
+// held all of it in memory to parse it, on routes anyone can call.
+section("an oversized request body is a 413, and is not read to the end");
+{
+  const { default: worker } = await import("../src/index.js");
+  const binds = [];
+  const stmt = { bind(...a) { binds.push(a); return stmt; }, async run() { return { meta: { changes: 1 } }; },
+                 async first() { return null; }, async all() { return { results: [] }; } };
+  const env = { RESEND_API_KEY: "k", OWNER_EMAIL: "owner@example.com", DB: { prepare: () => stmt } };
+  const ctx = { waitUntil() {}, passThroughOnException() {} };
+  const realFetch = globalThis.fetch, realWarn = console.warn, realError = console.error;
+  globalThis.fetch = async () => new Response('{"id":"m"}');
+  console.warn = () => {}; console.error = () => {};
+  const KB = 1024, MB = 1024 * 1024;
+  const post = (path, body, headers = {}) => worker.fetch(new Request("https://x" + path, {
+    method: "POST", headers: { "Content-Type": "application/json", ...headers }, body, duplex: "half",
+  }), env, ctx);
+  const quote = (extra) => JSON.stringify({ name: "Priya", email: "priya@example.com", type: "Figurine", qty: 1,
+                                            desc: "A small figurine of my dog.", ...extra });
+  // A body with no Content-Length, delivered in pieces; counts what was pulled.
+  const streamed = (bytes, chunk = 16 * KB) => {
+    const state = { pulled: 0 };
+    let at = 0;
+    state.body = new ReadableStream({
+      pull(c) {
+        if (at >= bytes.byteLength) { c.close(); return; }
+        const piece = bytes.subarray(at, at + chunk);
+        at += piece.byteLength; state.pulled += piece.byteLength;
+        c.enqueue(piece);
+      },
+    });
+    return state;
+  };
+  const enc = (s) => new TextEncoder().encode(s);
+  try {
+    let res = await post("/api/quote", quote({ pad: "x".repeat(300 * KB) }));
+    ok("a 300 KB public body is refused", res.status === 413, String(res.status));
+    ok("…with a JSON error", typeof (await res.json()).error === "string");
+
+    res = await post("/api/quote", quote({ pad: "x".repeat(200 * KB) }));
+    ok("a 200 KB public body is still accepted", res.status === 200, String(res.status));
+
+    // The declared length is checked first, but it is only a promise.
+    const big = streamed(enc(quote({ pad: "x".repeat(8 * MB) })));
+    res = await post("/api/quote", big.body);
+    ok("a chunked body with no Content-Length is refused too", res.status === 413, String(res.status));
+    ok("…after reading little more than the limit, not all 8 MB", big.pulled < 512 * KB, String(big.pulled));
+
+    // A multi-byte character split across two chunks must survive the reassembly.
+    binds.length = 0;
+    res = await post("/api/quote", streamed(enc(quote({ name: "பிரியா ✨ Priya" })), 7).body);
+    ok("a small streamed body is accepted", res.status === 200, String(res.status));
+    ok("…and its text is intact across chunk boundaries", binds.some((a) => a.includes("பிரியா ✨ Priya")));
+
+    res = await post("/api/quote", "");
+    ok("an empty body is a 400, as before", res.status === 400, String(res.status));
+
+    res = await post("/api/admin/products", JSON.stringify({ pad: "x".repeat(1 * MB) }));
+    ok("the dashboard's routes take a larger body (1 MB reaches the auth gate)", res.status === 401, String(res.status));
+    res = await post("/api/admin/products", JSON.stringify({ pad: "x".repeat(5 * MB) }));
+    ok("…but not an unbounded one", res.status === 413, String(res.status));
+
+    res = await post("/api/webhook/razorpay", "x".repeat(500 * KB), { "x-razorpay-signature": "0" });
+    ok("a large webhook still reaches its handler", res.status === 503, String(res.status));
+    res = await post("/api/webhook/razorpay", "x".repeat(2 * MB), { "x-razorpay-signature": "0" });
+    ok("a 2 MB unsigned webhook is refused before it is hashed", res.status === 413, String(res.status));
+    res = await post("/api/webhook/razorpay", "{}", { "x-razorpay-signature": "0", "content-length": String(50 * MB) });
+    ok("…and on its declared length alone", res.status === 413, String(res.status));
+
+    // The router reads a signed body itself to count it, then hands it on. The
+    // handler must still see exactly the bytes that were signed — non-ASCII
+    // included, and whether or not they arrived in one piece.
+    const { hmacHex } = await import("../src/lib.js");
+    const hook = { ...env, RAZORPAY_WEBHOOK_SECRET: "whsec_test" };
+    const payload = JSON.stringify({ event: "payment.captured", note: "பிரியா ✨", pad: "y".repeat(40 * KB) });
+    const sig = await hmacHex(payload, hook.RAZORPAY_WEBHOOK_SECRET);
+    for (const [label, body] of [["in one piece", payload], ["streamed in 7-byte chunks", streamed(enc(payload), 7).body]]) {
+      const r = await worker.fetch(new Request("https://x/api/webhook/razorpay", {
+        method: "POST", headers: { "x-razorpay-signature": sig, "x-razorpay-event-id": "evt_" + label.length },
+        body, duplex: "half",
+      }), hook, ctx);
+      ok(`a correctly signed webhook still verifies, ${label}`, r.status === 200 && (await r.json()).ok === true, String(r.status));
+    }
+    const forged = await post("/api/webhook/razorpay", payload + " ", { "x-razorpay-signature": sig });
+    ok("…and one byte different still does not", (await worker.fetch(new Request("https://x/api/webhook/razorpay", {
+      method: "POST", headers: { "x-razorpay-signature": sig }, body: payload + " ",
+    }), hook, ctx)).status === 400 && forged.status === 503);
+
+    res = await post("/api/quote/upload", "x".repeat(1 * MB), { "x-file-name": "part.stl" });
+    ok("file uploads keep their own limit (1 MB is not a 413)", res.status === 503, String(res.status));
+  } finally { globalThis.fetch = realFetch; console.warn = realWarn; console.error = realError; }
+}
+
 // ── summary ───────────────────────────────────────────────────────
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

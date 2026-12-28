@@ -157,6 +157,61 @@ export function withSecurityHeaders(response) {
   });
 }
 
+// ── Cross-site writes ─────────────────────────────────────────────
+//
+// The session cookies are SameSite=Lax, which stops another SITE from sending
+// them on a POST. It does not stop another ORIGIN on the same site: to a browser,
+// every *.aswincloud.com host is "same-site" with this one, so the cookie alone
+// does not tell a request made by this site's own pages from one made by a page
+// on a sibling subdomain. This check does.
+//
+// So a write to /api/ is refused when the browser says it came from somewhere
+// else. Browsers attach Origin to every cross-origin request and to every
+// same-origin POST/PUT/PATCH/DELETE, and a page cannot forge or remove it.
+//
+// A request with NO Origin is let through, on purpose: that is curl, the listing
+// agent, Razorpay, the chat bot. None of them is a browser carrying somebody's
+// cookies, and each is authenticated by a signature or bearer token instead.
+// Sec-Fetch-Site covers the browser that omits Origin anyway.
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+// Server-to-server routes. Each verifies an HMAC over the body and ignores
+// cookies entirely, so there is no ambient authority here for a forged request
+// to borrow. Exempt so that no header a provider might one day send can turn a
+// payment webhook into a 403.
+const SIGNED_PREFIXES = ["/api/webhook/", "/api/chat/", "/api/sync/"];
+
+function originOf(value) {
+  try {
+    return new URL(String(value)).origin;
+  } catch {
+    return "";
+  }
+}
+
+export function crossSiteWrite(request, env, url) {
+  if (SAFE_METHODS.has(request.method)) return null;
+  const p = url.pathname;
+  if (SIGNED_PREFIXES.some((prefix) => p.startsWith(prefix))) return null;
+
+  const origin = request.headers.get("origin");
+  let foreign;
+  if (origin) {
+    // Exact comparison of serialised origins: scheme, host and port all have to
+    // match. Never a prefix or suffix test, which a look-alike hostname would
+    // pass. "null" (a sandboxed frame) matches nothing.
+    const own = new Set([url.origin, originOf(env.APP_BASE_URL)]);
+    foreign = !own.has(origin);
+  } else {
+    const site = request.headers.get("sec-fetch-site");
+    foreign = site === "cross-site" || site === "same-site";
+  }
+  if (!foreign) return null;
+
+  console.warn("cross-site write refused:", request.method, p);
+  return json({ error: "This request came from another site and was refused." }, 403);
+}
+
 // ── Rate limiting ─────────────────────────────────────────────────
 //
 // Uses Cloudflare's native Rate Limiting binding (configured in wrangler.toml),
