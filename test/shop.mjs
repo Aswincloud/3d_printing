@@ -431,6 +431,8 @@ function catalogueEnv({ products = [], manifest = null } = {}) {
             if (s.includes("WHERE visible = 0")) {
               return { results: products.filter((p) => p.visible === 0) };
             }
+            // Extra photos: none here. Tested against real SQLite in test/extras.mjs.
+            if (s === "SELECT file FROM extra_images") return { results: [] };
             // The sales calendar (featuredPromo / salesCalendar): no sales here.
             // Their behaviour is tested against real SQLite in test/sales.mjs.
             if (s.includes("FROM coupons WHERE occasion IS NOT NULL")) return { results: [] };

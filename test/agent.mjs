@@ -44,6 +44,7 @@ for (const [m, p, why] of [
   ["DELETE", "/api/admin/products/abc",          "delete a product"],
   ["PATCH",  "/api/admin/products/abc",          "edit one product"],
   ["POST",   "/api/admin/products/hide",         "hide existing products"],
+  ["POST",   "/api/admin/products/extras",       "take photos out of the shop"],
   ["GET",    "/api/admin/orders",                "customer orders and addresses"],
   ["PATCH",  "/api/admin/orders/abc",            "change an order"],
   ["POST",   "/api/admin/orders/abc/refund",     "move money"],

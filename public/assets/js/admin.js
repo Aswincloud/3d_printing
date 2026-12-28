@@ -687,6 +687,8 @@ async function loadUnlisted() {
     return;
   }
 
+  renderExtras(data.extras || []);
+
   const head = $('unlistedHead');
   const wrap = $('unlistedPanel');
 
@@ -720,6 +722,45 @@ async function loadUnlisted() {
   for (const img of list) box.appendChild(unlistedRow(img));
   refreshUlBar();
 }
+
+// Photos marked as extras, each with a way back. The rows are built when the list is
+// opened: it stays shut nearly always and can hold hundreds of thumbnails.
+let extraPhotos = [];
+
+function renderExtras(list) {
+  extraPhotos = list;
+  const panel = $('extrasPanel');
+  if (!panel) return;
+  panel.hidden = !list.length;
+  $('extrasHead').textContent = `Extra photos (${list.length})`;
+  fillExtras();
+}
+
+function fillExtras() {
+  const box = $('extrasList');
+  box.innerHTML = '';
+  if (!$('extrasPanel').open) return;
+  for (const img of extraPhotos) {
+    const row = el('div', 'extras-row');
+    const thumb = document.createElement('img');
+    thumb.src = '/' + img.path;
+    thumb.alt = '';
+    thumb.loading = 'lazy';
+    const undo = actionBtn('Not an extra', 'admin-btn-ghost', async () => {
+      await api('/api/admin/products/extras', {
+        method: 'POST',
+        body: JSON.stringify({ images: [img.file], extra: false }),
+      });
+      flash(`${img.file} is back under “Not yet listed”.`);
+      await loadUnlisted();
+    });
+    undo.setAttribute('aria-label', `${img.file} is not an extra`);
+    row.append(thumb, el('code', 'ul-file', img.file), undo);
+    box.appendChild(row);
+  }
+}
+
+$('extrasPanel')?.addEventListener('toggle', fillExtras);
 
 // ── batch selection ───────────────────────────────────────────────
 //
@@ -770,6 +811,12 @@ function refreshUlBar() {
   if (hide) {
     hide.disabled = n === 0;
     hide.textContent = n > 1 ? `Hide ${n}` : 'Hide selected';
+  }
+
+  const extra = $('ulBulkExtra');
+  if (extra) {
+    extra.disabled = n === 0;
+    extra.textContent = n > 1 ? `Mark ${n} as extras` : 'Mark as extra';
   }
 
   // Reflect partial selection, so the header checkbox is never a lie.
@@ -841,6 +888,7 @@ async function runUlBatch(path, payload, btn, describe) {
   } finally {
     btn.disabled = false;
     btn.textContent = label;
+    refreshUlBar();   // the label above is from before the batch
   }
 }
 
@@ -869,6 +917,13 @@ $('ulBulkHide')?.addEventListener('click', (e) => {
   if (!confirm(`Hide ${n} photo${n === 1 ? '' : 's'} from the shop?\n\nThe files stay in the repo — you can show them again from the products list.`)) return;
   runUlBatch('/api/admin/products/hide', { images: [...ulSelected] }, e.target,
     (out) => `${out.hidden} photo${out.hidden === 1 ? '' : 's'} hidden from the shop.`);
+});
+
+// Not confirmed, unlike Hide: nothing is written to the catalogue, and "Extra photos"
+// below the panel puts any of them back with one click.
+$('ulBulkExtra')?.addEventListener('click', (e) => {
+  runUlBatch('/api/admin/products/extras', { images: [...ulSelected], extra: true }, e.target,
+    (out) => `${out.count} photo${out.count === 1 ? '' : 's'} marked as extra.`);
 });
 
 // Which unlisted photos are ticked. Keyed on filename, which is what both batch

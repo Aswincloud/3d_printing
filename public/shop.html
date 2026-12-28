@@ -129,7 +129,7 @@
     <div class="unlisted-panel" id="unlistedPanel" hidden>
       <div class="panel-head">
         <h3 id="unlistedHead">Not yet listed</h3>
-        <span class="admin-muted">Pushed to <code>assets/images/</code> and already showing as “Price on request”. Set a price to sell one, or hide it.</span>
+        <span class="admin-muted">Pushed to <code>assets/images/</code> and already showing as “Price on request”. Set a price to sell one, hide it, or mark it as an extra photo of something already listed.</span>
       </div>
 
       <div class="ul-selectbar">
@@ -153,6 +153,7 @@
         <span class="bulk-count" id="ulBulkCount"></span>
         <div class="ul-bulk-actions">
           <button type="button" class="admin-btn" id="ulListPriced" disabled>List priced photos</button>
+          <button type="button" class="admin-btn-ghost" id="ulBulkExtra" disabled>Mark as extra</button>
           <!-- No price needed: hiding is for photos that will never have one. -->
           <button type="button" class="admin-btn-danger" id="ulBulkHide" disabled>Hide selected</button>
           <button type="button" class="admin-btn-ghost" id="ulBulkClear">Clear</button>
@@ -160,6 +161,13 @@
         <p class="ul-error" id="ulBulkError" hidden></p>
       </div>
     </div>
+
+    <!-- Extra photos: kept, but not shown in the shop or in the panel above. Closed
+         by default, and only here so a photo marked by mistake can be put back. -->
+    <details class="extras-panel" id="extrasPanel" hidden>
+      <summary id="extrasHead">Extra photos</summary>
+      <div class="extras-list" id="extrasList"></div>
+    </details>
 
     <div id="productsList" class="products-list"><p class="admin-muted">Loading…</p></div>
 
