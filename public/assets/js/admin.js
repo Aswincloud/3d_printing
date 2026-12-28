@@ -680,12 +680,14 @@ async function loadUnlisted() {
       headers: { 'Content-Type': 'application/json' },
     });
     if (!res.ok) {
+      if (load !== unlistedLoad) return;
       const wrap = $('unlistedPanel');
       if (wrap) wrap.hidden = true;
       return;
     }
     data = await res.json();
   } catch {
+    if (load !== unlistedLoad) return;
     const wrap = $('unlistedPanel');
     if (wrap) wrap.hidden = true;
     return;
