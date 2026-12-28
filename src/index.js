@@ -422,6 +422,14 @@ async function adminActor(request, env, m, p) {
     console.warn(`agent token denied: ${m} ${p}`);
     return { response: bad("This token may only read unlisted photos, add photos, and create new listings.", 403) };
   }
+  // Right token, wrong place. The log line (agentVerdict) is worth noticing: it
+  // means either the agent moved or somebody else has the token.
+  if (verdict === "offsite") {
+    return { response: bad("This token only works from the shop's own network.", 403) };
+  }
+  if (verdict === "unverified") {
+    return { response: bad("Couldn't check which network this came from. Try again in a minute.", 503) };
+  }
   return { response: bad("unauthorized", 401) };
 }
 

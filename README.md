@@ -701,6 +701,10 @@ routes and nothing else:
 Everything else under `/api/admin/` returns 403, including `PATCH /api/admin/products`
 — the bulk price editor over existing rows, which is the power being withheld.
 
+The token also works **only from the shop's own network**: the secret
+`AGENT_ALLOWED_HOST` holds the network's dynamic-DNS name, and a call from any other
+address is refused even with the right token (`src/agentnet.js`).
+
 The safety is not the allowlist. `writeProductRows()` is a single `INSERT`, and the
 describe route's `UPDATE` carries `AND (description IS NULL OR TRIM(description) = '')`
 — so **an existing price, name or description cannot be changed through this token at
