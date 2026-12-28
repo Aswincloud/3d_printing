@@ -656,9 +656,13 @@ $('orderFilter')?.addEventListener('change', loadOrders);
 // This section turns "I pushed a photo" into "type a price, click List it".
 const CATEGORIES = ['figurine', 'decor', 'functional', 'set'];
 
+// Counts the loads, so when two overlap only the newest one draws.
+let unlistedLoad = 0;
+
 async function loadUnlisted() {
   const box = $('unlistedList');
   if (!box) return;
+  const load = ++unlistedLoad;
   box.innerHTML = '';
 
   // Fetched WITHOUT api(), which force-signs-out on a 401.
@@ -687,6 +691,7 @@ async function loadUnlisted() {
     return;
   }
 
+  if (load !== unlistedLoad) return;
   renderExtras(data.extras || []);
 
   const head = $('unlistedHead');

@@ -64,6 +64,16 @@ for (const [engine, name] of [[chromium, 'chromium'], [webkit, 'webkit']]) {
   await p.waitForFunction(() => document.querySelectorAll('.unlisted-row').length === 2);
   ok(`[${name}] undo puts that photo back`, (await rows()) === 'a_red.jpg,owl.jpg', await rows());
   ok(`[${name}] and leaves the other marked`, (await p.textContent('#extrasHead')) === 'Extra photos (1)');
+
+  // Two undos before the first reload answers: the overlapping reloads must not each
+  // add their own copy of the rows.
+  await p.check('[aria-label="Select a_red.jpg"]');
+  await p.click('#ulBulkExtra');
+  await p.waitForFunction(() => document.querySelectorAll('.extras-row').length === 2);
+  await p.evaluate(() => document.querySelectorAll('.extras-row button').forEach((x) => x.click()));
+  await p.waitForFunction(() => document.querySelectorAll('.unlisted-row').length >= 3);
+  await p.waitForTimeout(500);
+  ok(`[${name}] two quick undos show each photo once`, (await rows()) === 'a_red.jpg,a_blue.jpg,owl.jpg', await rows());
   await b.close();
 }
 console.log(fail ? `\n${fail} failed` : '\nall dashboard-extras checks passed');
