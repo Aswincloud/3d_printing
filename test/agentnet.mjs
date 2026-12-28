@@ -138,11 +138,15 @@ console.log("\nthrough the real Worker");
 
 console.log("\nthe repo is public");
 {
-  const toml = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
-  ok("the hostname is not set in wrangler.toml", !/^\s*AGENT_ALLOWED_HOST\s*=/m.test(toml));
-  let hits = "";
-  try { hits = execSync("git grep -lE '^AGENT_ALLOWED_HOST *= *[a-z0-9]'", { cwd: new URL("..", import.meta.url) }).toString(); } catch { /* no match */ }
-  ok("…or in any tracked file", hits === "", hits);
+  // Any assignment of a dotted name: indented, quoted, TOML, JSON or shell.
+  const SETS = /["']?AGENT_ALLOWED_HOST["']?\s*[:=]\s*["']?[a-z0-9-]+\.[a-z0-9.-]+/i;
+  for (const line of ['AGENT_ALLOWED_HOST = "a.example.test"', "  AGENT_ALLOWED_HOST=a.example.test", '"AGENT_ALLOWED_HOST": "a.example.test"'])
+    ok(`the scan would catch: ${line.trim()}`, SETS.test(line));
+  const cwd = new URL("..", import.meta.url);
+  const files = execSync("git grep -l AGENT_ALLOWED_HOST", { cwd }).toString().trim().split("\n");
+  ok("the scan looks at the files that mention it", files.includes("src/agentnet.js"));
+  const hits = files.filter((f) => f !== "test/agentnet.mjs" && SETS.test(readFileSync(new URL(f, cwd), "utf8")));
+  ok("the hostname is not set in any tracked file", hits.length === 0, hits.join(" "));
 }
 
 console.log(`\n  agentnet: ${pass} passed, ${fail} failed`);
