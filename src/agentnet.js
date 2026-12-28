@@ -24,6 +24,8 @@
 // address take effect quickly without letting mismatches hammer the resolver.
 const REUSE_MS = 60_000;
 const RECHECK_MS = 10_000;
+// After both resolvers fail, how long before they are asked again.
+const RETRY_MS = 5_000;
 
 const HOST_RE = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const IPV4_RE = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
@@ -34,8 +36,10 @@ const RESOLVERS = ["https://cloudflare-dns.com/dns-query", "https://dns.google/r
 
 // Values only, never a pending promise: a promise belongs to the request that
 // made it and must not be awaited by another.
-const cache = new Map(); // host → { ips: [..], at }
-export const clearNetworkCache = () => cache.clear(); // for the tests
+const cache = new Map();    // host → { ips: [..], at, order }
+const failedAt = new Map(); // host → when both resolvers last failed
+let lookups = 0;            // the order lookups STARTED in
+export const clearNetworkCache = () => { cache.clear(); failedAt.clear(); }; // for the tests
 
 async function lookup(host) {
   for (const base of RESOLVERS) {
@@ -81,10 +85,17 @@ export async function agentNetwork(request, env, clock = Date.now) {
   let known = cache.get(host);
   const age = known ? clock() - known.at : Infinity;
   if (age >= REUSE_MS || (!known.ips.includes(ip) && age >= RECHECK_MS)) {
+    // Kept apart from the answer's own age: a failure must never make an old
+    // address look fresh.
+    if (clock() - (failedAt.get(host) ?? -Infinity) < RETRY_MS) return "unknown";
+    const order = ++lookups, at = clock();
     const ips = await lookup(host);
-    if (!ips) return "unknown"; // never fall back to an address that may be someone else's by now
-    known = { ips, at: clock() };
-    cache.set(host, known);
+    if (!ips) { failedAt.set(host, clock()); return "unknown"; } // never fall back to an address that may be someone else's by now
+    failedAt.delete(host);
+    // Two requests can be looking it up at once and finish out of order. The one
+    // that started later knows better, so an older answer never replaces it.
+    known = cache.get(host);
+    if (!known || known.order < order) { known = { ips, at, order }; cache.set(host, known); }
   }
   return known.ips.includes(ip) ? "inside" : "outside";
 }

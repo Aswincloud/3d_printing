@@ -76,6 +76,28 @@ console.log("\nthe address changes");
   ok("a stale answer is never used once it has expired", await agentNetwork(req(MOVED), env, clock) === "unknown");
 }
 
+console.log("\nfailures and races");
+{
+  let t = 5_000_000; const clock = () => t;
+  dns(down);
+  for (let i = 0; i < 20; i++) await agentNetwork(req(HOME), env, clock);
+  ok("while DNS is down, calls do not hammer the resolvers", asked.length === 2, String(asked.length));
+  ok("…and stay refused", await agentNetwork(req(HOME), env, clock) === "unknown");
+  globalThis.fetch = async () => A(HOME)(); t += 5_001;
+  ok("it recovers by itself once DNS is back", await agentNetwork(req(HOME), env, clock) === "inside");
+
+  // Two lookups at once: the first started is slow and carries the OLD address.
+  clearNetworkCache();
+  let release; const slow = new Promise((r) => { release = r; }); let n = 0;
+  globalThis.fetch = async () => { if (n++ === 0) { await slow; return A(HOME)(); } return A(MOVED)(); };
+  const first = agentNetwork(req(HOME), env, clock);
+  const second = await agentNetwork(req(MOVED), env, clock);
+  release();
+  ok("the newer answer is used", second === "inside");
+  ok("an older lookup finishing late does not let the old address in", await first === "outside");
+  ok("…or replace the newer answer", await agentNetwork(req(MOVED), env, clock) === "inside" && await agentNetwork(req(HOME), env, clock) === "outside");
+}
+
 console.log("\nit is the second lock, not the first");
 const bearer = (tok, ip) => req(ip, { authorization: `Bearer ${tok}` });
 const LIST = ["GET", "/api/admin/products/unlisted"];
@@ -102,7 +124,8 @@ console.log("\nthrough the real Worker");
     return { status: r.status, text: await r.text() };
   };
   dns(A(HOME));
-  ok("from the shop's network the agent still gets through", ![401, 403, 503].includes((await call(HOME)).status), String((await call(HOME)).status));
+  const fine = await call(HOME);
+  ok("from the shop's network the agent still gets through → 200", fine.status === 200, `${fine.status} ${fine.text.slice(0, 80)}`);
   for (const [method, path] of [["GET", "/api/admin/products/unlisted"], ["POST", "/api/admin/products/batch"], ["POST", "/api/admin/products/describe"],
     ["POST", "/api/admin/products/former-price"], ["POST", "/api/admin/products/add-photos"], ["POST", "/api/admin/gallery/upload"]]) {
     const r = await call(THIEF, { method, path });
