@@ -26,6 +26,28 @@ The value is never in `wrangler.toml`, never in the repo, and never printed by a
 this code. To rotate, run the three lines again: the new value replaces the old one
 immediately.
 
+## It only works from the shop's own network
+
+The token is refused from any address other than the shop's own, so a copied token is
+useless elsewhere. The network's address changes, so what is configured is its
+dynamic-DNS **name**, and the Worker looks the address up when the token is used:
+
+    printf '%s' '<the network's hostname>' | npx wrangler secret put AGENT_ALLOWED_HOST
+
+It is a secret rather than a line in `wrangler.toml` because this repo is public and
+the name resolves to a home address. The name must point straight at the network: one
+proxied through Cloudflare resolves to Cloudflare and would match nothing.
+
+| Answer | Meaning |
+|---|---|
+| `403` "only works from the shop's own network" | right token, wrong place |
+| `503` "couldn't check which network" | `AGENT_ALLOWED_HOST` is unset, or both DNS resolvers failed |
+
+After the ISP changes the address, the agent gets `403` until the new one reaches DNS,
+which can take around 15 minutes. It then works again by itself. IPv4 only: if the
+network ever gets IPv6, call with `curl -4`. The owner's dashboard sign-in is not
+affected and works from anywhere. The check is `src/agentnet.js`.
+
 ## What the agent does
 
 **0. Push the photo — and regenerate the manifest with `npm run images`.**

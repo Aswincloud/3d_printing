@@ -17,9 +17,14 @@ const ok = (name, cond, detail = "") => {
 };
 
 const TOKEN = "x".repeat(20) + "-a-perfectly-fine-length-token";
-const env = { AGENT_TOKEN: TOKEN };
+// The token also needs the right network (src/agentnet.js, tested in
+// test/agentnet.mjs). Here every call comes from it, so these tests stay about
+// the token and the routes. Addresses are from the documentation ranges.
+const HOME = "203.0.113.7", HOST = "home.example.test";
+globalThis.fetch = async () => Response.json({ Status: 0, Answer: [{ type: 1, data: HOME }] });
+const env = { AGENT_TOKEN: TOKEN, AGENT_ALLOWED_HOST: HOST };
 const req = (token) => new Request("https://x/", {
-  headers: token ? { authorization: `Bearer ${token}` } : {},
+  headers: { "cf-connecting-ip": HOME, ...(token ? { authorization: `Bearer ${token}` } : {}) },
 });
 const verdict = (path, { method = "POST", token = TOKEN, e = env } = {}) =>
   agentVerdict(req(token), e, method, path);
@@ -134,7 +139,7 @@ ok(`a ${MIN_TOKEN_LENGTH - 1}-char AGENT_TOKEN is refused even when it matches`,
 ok(`a ${MIN_TOKEN_LENGTH}-char AGENT_TOKEN is accepted`,
    await verdict("/api/admin/products/batch",
                  { token: "s".repeat(MIN_TOKEN_LENGTH),
-                   e: { AGENT_TOKEN: "s".repeat(MIN_TOKEN_LENGTH) } }) === "agent");
+                   e: { AGENT_TOKEN: "s".repeat(MIN_TOKEN_LENGTH), AGENT_ALLOWED_HOST: HOST } }) === "agent");
 
 console.log("\nthe comparison is constant-time");
 const src = readFileSync(new URL("../src/agent.js", import.meta.url), "utf8");

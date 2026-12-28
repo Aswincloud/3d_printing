@@ -1,3 +1,5 @@
+import { agentNetwork } from "./agentnet.js";
+
 // Capability-scoped access for the image-listing agent.
 //
 // THE PROBLEM
@@ -108,7 +110,9 @@ async function sha256Hex(s) {
  * Returns one of:
  *   "anonymous" — no bearer token presented; caller should answer 401 as before
  *   "forbidden" — the agent token is valid but this route is not on its allowlist
- *   "agent"     — valid token, allowed route
+ *   "offsite"   — valid token and route, but not from the shop's own network
+ *   "unverified" — valid token and route, but the network could not be checked
+ *   "agent"     — valid token, allowed route, right network
  *
  * Never returns "agent" for a route outside AGENT_ROUTES, and never falls back to
  * owner. A token that authenticates is still not authorised for anything else.
@@ -142,7 +146,14 @@ export async function agentVerdict(request, env, method, path) {
   // Authenticated. Authorisation is a separate question, and the answer is this
   // set — deliberately checked AFTER the token, so a wrong token on an allowed
   // route and a right token on a forbidden route are both refused.
-  return AGENT_ROUTES.has(`${method} ${path}`) ? "agent" : "forbidden";
+  if (!AGENT_ROUTES.has(`${method} ${path}`)) return "forbidden";
+
+  // Last, and only for a caller that already holds the token: is it calling from
+  // the shop's own network? A copied token is useless anywhere else.
+  const where = await agentNetwork(request, env);
+  if (where === "inside") return "agent";
+  console.warn(`agent token refused, network ${where}: ${method} ${path}`);
+  return where === "outside" ? "offsite" : "unverified";
 }
 
 // Local copy rather than lib.js's timingSafeEqualHex, only so this module has no
