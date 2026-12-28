@@ -10,7 +10,7 @@ import { isDesignId, parseDesign, designPrice, designSummary, KEYCHAIN_SLUG } fr
 // Shared with the dashboard's unlisted-photos panel, so a synthesised card and
 // the admin form suggest the same name for the same file.
 import { suggestName } from "./admin.js";
-import { galleryImages } from "./gallery.js";
+import { galleryImages, readExtraImages } from "./gallery.js";
 
 // ── products ──────────────────────────────────────────────────────
 // Public listing. Only visible rows, and deliberately no internal columns.
@@ -239,8 +239,12 @@ async function synthesised(env, rows, manifest, version) {
     for (const extra of String(r.images || "").split(",")) add(extra);
   }
 
+  // Spare views of things already on sale. A card each would show the same object
+  // again as a separate "Price on request" piece.
+  const extras = await readExtraImages(env);
+
   return manifest.images
-    .filter((i) => !used.has(i.file))
+    .filter((i) => !used.has(i.file) && !extras.has(i.file))
     .map((i) => ({
       // No row, no id, no slug — so no product page and no cart entry.
       id: null,

@@ -725,6 +725,14 @@ all-or-nothing — every row is validated before anything is written, because a
 partial write would leave you unable to tell which of them took. Per-row
 Save is still there for a single tweak.
 
+**Extra photos.** A photo no product uses appears in the shop as "Price on request"
+and in the dashboard under "Not yet listed". For a spare colour or angle of something
+already on sale, tick it there and press "Mark as extra": it leaves both places, and
+the file and its URL stay. "Extra photos" below the panel lists them, with a button to
+put each one back. The filenames are in `extra_images` (migration 0034, which also
+marks the 160 leftovers from December 2026). "Hide" is different: it adds a hidden,
+unpriced product for the photo.
+
 A **search box** filters the list by name, slug, description or category. It runs
 against the catalogue already in the page — `/api/admin/products` returns every
 row in one response, so there is nothing a round trip could add. A row hidden by

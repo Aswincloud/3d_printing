@@ -8,7 +8,7 @@ import { orderShippedEmail, orderInProductionEmail, orderDeliveredEmail, ordersS
 import { sendOrderShipment, sendPaymentReminder, sendCombinedShipment } from "./invoicing.js";
 import { randToken, trimSlashes } from "./lib.js";
 import { checkAgentEntries, checkDescribeEntries, checkFormerPriceEntries } from "./agent.js";
-import { galleryImages } from "./gallery.js";
+import { galleryImages, readExtraImages } from "./gallery.js";
 
 const MAXLEN = { name: 120, slug: 80, desc: 2000, image: 300, images: 2000, category: 40, note: 500,
   courier: 60, tracking: 80, personalise: 80 };
@@ -94,8 +94,10 @@ export async function unlistedImages(env) {
   }
 
   const used = await usedImagePaths(env);
-  const unlisted = manifest.images
-    .filter((i) => !used.has(i.file))
+  const extras = await readExtraImages(env);
+  const unused = manifest.images.filter((i) => !used.has(i.file));
+  const unlisted = unused
+    .filter((i) => !extras.has(i.file))
     .map((i) => ({
       file: i.file,
       path: `assets/images/${i.file}`,
@@ -109,6 +111,9 @@ export async function unlistedImages(env) {
 
   return json({
     images: unlisted,
+    // Marked as spare views. Sent so the dashboard can show them and undo it.
+    extras: unused.filter((i) => extras.has(i.file))
+      .map((i) => ({ file: i.file, path: `assets/images/${i.file}` })),
     total_images: manifest.images.length,
     listed: used.size,
     generated_at: manifest.generated_at || null,
@@ -762,6 +767,44 @@ export async function hideImages(env, body) {
     hidden: planned.rows.length,
     images: planned.rows.map((r) => r.image),
   }, 201);
+}
+
+// POST /api/admin/products/extras — { images: [file, …], extra: true | false }
+//
+// Marks photos as spare views, or undoes it. Unlike hide, this writes no product
+// row: hiding 160 leftover angles would add 160 unpriced products to the catalogue.
+export async function setExtraImages(env, body) {
+  const images = body?.images;
+  if (!Array.isArray(images) || images.length === 0) return bad("No photos selected.");
+  if (images.length > 1000) return bad("Too many photos in one request (max 1000).");
+  if (typeof body.extra !== "boolean") return bad("Say whether these photos are extras.");
+
+  const files = [...new Set(images.map((f) => String(f ?? "").trim()))];
+  if (body.extra) {
+    const manifest = await readManifest(env);
+    if (!manifest) return bad("Image manifest unavailable — run `npm run images` and deploy.", 503);
+    const known = new Set(manifest.images.map((i) => i.file));
+    const missing = files.find((f) => !known.has(f));
+    if (missing !== undefined) return bad(`"${missing}" is not in assets/images.`);
+  }
+
+  // One statement however many photos there are: D1 caps both the bound values in a
+  // statement and the statements in a request, and json_each stays inside both.
+  const list = JSON.stringify(files);
+  const stmt = body.extra
+    ? env.DB.prepare(
+        `INSERT OR IGNORE INTO extra_images (file, created_at) SELECT value, ? FROM json_each(?)`
+      ).bind(now(), list)
+    : env.DB.prepare(
+        `DELETE FROM extra_images WHERE file IN (SELECT value FROM json_each(?))`
+      ).bind(list);
+  try {
+    await stmt.run();
+  } catch (e) {
+    console.error("extra_images write failed", e?.message || e);
+    return bad("Couldn't save that. If this is a new deploy, apply migration 0034 first.", 503);
+  }
+  return json({ ok: true, count: files.length, extra: body.extra });
 }
 
 // One transaction for the whole set.

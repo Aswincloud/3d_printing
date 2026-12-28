@@ -122,6 +122,20 @@ async function readUploadedImages(env) {
   }
 }
 
+// Filenames marked as extras (migration 0034): spare views of something already on
+// sale. The shop gives them no card and the dashboard does not offer to list them.
+export async function readExtraImages(env) {
+  if (!env.DB) return new Set();
+  try {
+    const { results } = await env.DB.prepare(`SELECT file FROM extra_images`).all();
+    return new Set((results || []).map((r) => r.file));
+  } catch (e) {
+    // Same reasoning as above: no table yet means no extras, not a broken shop.
+    console.error("extra_images unreadable", e?.message || e);
+    return new Set();
+  }
+}
+
 // Is this one name already taken, by an upload or a committed file?
 //
 // The upload route used to answer this by building the whole merged list. D1

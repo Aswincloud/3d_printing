@@ -230,6 +230,8 @@ function makeDB(seed = {}) {
     if (s.startsWith("SELECT image, images FROM products")) {
       return { results: db.products.map((p) => project(p, ["image", "images"])) };
     }
+    // Extra photos: none here. Tested against real SQLite in test/extras.mjs.
+    if (s === "SELECT file FROM extra_images") return { results: [] };
     if (s.startsWith("SELECT id FROM products WHERE slug = ? AND id != ?")) {
       return { first: db.products.find((p) => p.slug === a[0] && p.id !== a[1]) || null };
     }

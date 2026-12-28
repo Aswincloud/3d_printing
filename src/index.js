@@ -51,6 +51,7 @@ import { getCart, putCart, mergeCart } from "./cart.js";
 import {
   listProducts as adminListProducts, createProduct as adminCreateProduct,
   unlistedImages as adminUnlistedImages,
+  setExtraImages as adminSetExtraImages,
   batchCreateProducts as adminBatchCreate, hideImages as adminHideImages,
   describeProducts as adminDescribe, setFormerPrices as adminSetFormerPrices,
   addProductPhotos as adminAddPhotos,
@@ -667,6 +668,8 @@ async function api(request, env, url, ctx) {
     // WHERE clause, so it cannot remove or reorder what is already there.
     if (p === "/api/admin/products/add-photos" && m === "POST") return adminAddPhotos(env, body, actor);
     if (p === "/api/admin/products/hide" && m === "POST") return adminHideImages(env, body);
+    // Spare views of existing products: out of the shop, with no product row written.
+    if (p === "/api/admin/products/extras" && m === "POST") return adminSetExtraImages(env, body);
 
     const prod = p.match(/^\/api\/admin\/products\/([0-9a-f-]{36})$/);
     if (prod && m === "PATCH") return adminUpdateProduct(env, prod[1], body);
