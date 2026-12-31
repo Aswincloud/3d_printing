@@ -52,6 +52,21 @@ function envWith(quotes = [{ ...QUOTE }], orders = []) {
       for (const q of db.quotes) m.set(q.status, (m.get(q.status) || 0) + 1);
       return { results: [...m].map(([status, n]) => ({ status, n })) };
     }
+    // The claim, with its WHERE honoured: free, or a claim gone stale.
+    if (s.startsWith("UPDATE quotes SET rzp_plink_id = ?, updated_at = ? WHERE id = ? AND (rzp_plink_id IS NULL OR (rzp_plink_id LIKE 'pending:%' AND updated_at < ?))")) {
+      const [claim, upd, id, staleBefore] = a;
+      const q = db.quotes.find((x) => x.id === id);
+      const free = q && (q.rzp_plink_id == null
+        || (String(q.rzp_plink_id).startsWith("pending:") && q.updated_at < staleBefore));
+      if (!free) return { meta: { changes: 0 } };
+      q.rzp_plink_id = claim; q.updated_at = upd;
+      return { meta: { changes: 1 } };
+    }
+    if (s.startsWith("UPDATE quotes SET rzp_plink_id = NULL WHERE id = ? AND rzp_plink_id = ?")) {
+      const q = db.quotes.find((x) => x.id === a[0] && x.rzp_plink_id === a[1]);
+      if (q) q.rzp_plink_id = null;
+      return { meta: { changes: q ? 1 : 0 } };
+    }
     if (s.startsWith("UPDATE quotes SET status = 'replied'")) {
       const [note, paise, plink, url, exp, rep, upd, id] = a;
       const q = db.quotes.find((x) => x.id === id);
@@ -186,6 +201,58 @@ section("reply — Razorpay refusing means nothing is recorded");
   ok("502", status === 502, String(status));
   ok("quote untouched", env.DB._db.quotes[0].status === "new");
   ok("no phantom link id", !env.DB._db.quotes[0].rzp_plink_id);
+}
+
+section("reply — two at once make one link, not two");
+{
+  // A double click, or the same quote open in two tabs. Razorpay takes long
+  // enough to answer that both requests are past the first check before either
+  // has written anything.
+  const env = envWith();
+  let links = 0, mails = 0;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("/payment_links")) {
+      const n = ++links;
+      await new Promise((r) => setTimeout(r, 20));
+      return new Response(JSON.stringify({ id: "plink_" + n, short_url: "https://rzp.io/i/" + n }), { status: 200 });
+    }
+    mails++;
+    return new Response(JSON.stringify({ id: "email_1" }), { status: 200 });
+  };
+  const both = await Promise.all([
+    replyToQuote(env, QUOTE.id, { amount_rupees: 500 }),
+    replyToQuote(env, QUOTE.id, { amount_rupees: 500 }),
+  ]);
+  const codes = both.map((r) => r.status).sort().join();
+  ok("one succeeds, one is refused", codes === "200,409", codes);
+  ok("only one payment link was created", links === 1, String(links));
+  ok("only one quotation was emailed", mails === 1, String(mails));
+  ok("the quote holds that link", env.DB._db.quotes[0].rzp_plink_id === "plink_1", String(env.DB._db.quotes[0].rzp_plink_id));
+  const [again] = await read(await replyToQuote(env, QUOTE.id, { amount_rupees: 500 }));
+  ok("a later reply is still refused", again === 409 && links === 1, String(again));
+}
+
+section("reply — a failed attempt does not lock the quote");
+{
+  const env = envWith(); stubFetch({ linkOk: false });
+  await replyToQuote(env, QUOTE.id, { amount_rupees: 500 });
+  stubFetch();
+  const [retry] = await read(await replyToQuote(env, QUOTE.id, { amount_rupees: 500 }));
+  ok("Razorpay refusing, then a retry: 200", retry === 200, String(retry));
+}
+{
+  const env = envWith();
+  globalThis.fetch = async () => { throw new Error("network down"); };
+  const out = await replyToQuote(env, QUOTE.id, { amount_rupees: 500 }).then((r) => r.status, () => "threw");
+  ok("a thrown Razorpay call leaves no claim behind", !env.DB._db.quotes[0].rzp_plink_id, `${out} ${env.DB._db.quotes[0].rzp_plink_id}`);
+}
+{
+  // A Worker that died mid-reply released nothing. The claim must not be forever.
+  const fresh = envWith([{ ...QUOTE, rzp_plink_id: "pending:dead", updated_at: Date.now() - 10 * 1000 }]); stubFetch();
+  ok("a reply in progress blocks a second one", (await read(await replyToQuote(fresh, QUOTE.id, { amount_rupees: 500 })))[0] === 409);
+  const stale = envWith([{ ...QUOTE, rzp_plink_id: "pending:dead", updated_at: Date.now() - 5 * 60 * 1000 }]); stubFetch();
+  const [st] = await read(await replyToQuote(stale, QUOTE.id, { amount_rupees: 500 }));
+  ok("an abandoned one is taken over after two minutes", st === 200 && stale.DB._db.quotes[0].rzp_plink_id === "plink_TEST123", String(st));
 }
 
 // ══ STATUS ═══════════════════════════════════════════════════════
