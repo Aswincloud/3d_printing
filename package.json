@@ -35,5 +35,8 @@
   },
   "dependencies": {
     "@aswincloud/auth": "^0.7.1"
+  },
+  "overrides": {
+    "ws": "^8.23.4"
   }
 }

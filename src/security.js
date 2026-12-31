@@ -244,6 +244,12 @@ const RULES = [
   { test: (p, m) => p === "/api/quote" && m === "POST", limiter: "RL_QUOTE" },
   // Writes up to 100 MB into R2 per call. Same budget as the form it belongs to.
   { test: (p, m) => p === "/api/quote/upload" && m === "POST", limiter: "RL_QUOTE" },
+  // A public form that publishes at once and emails the owner, like the quote
+  // form — so it shares that budget. The five-an-hour cap in reviews.js is a
+  // count read BEFORE the insert: a burst of simultaneous posts all read the
+  // same count and all passed. This is counted at the edge, before any of them
+  // reaches D1, so a burst is bounded by it.
+  { test: (p, m) => p === "/api/reviews" && m === "POST", limiter: "RL_QUOTE" },
   // Unauthenticated and sends email. The per-email cap in customers.js already
   // bounds damage to one mailbox; this bounds how fast one IP can spray many.
   { test: (p) => p.startsWith("/api/auth/code"), limiter: "RL_AUTH" },

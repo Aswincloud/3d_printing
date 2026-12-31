@@ -141,7 +141,7 @@ export async function runUnpaid(env, orderId) {
   const what = itemsLabel(items);
 
   const mail = unpaidEmail(env, o, items, back);
-  const r = await sendEmail(env, { to: o.cust_email, bcc: ownerCopy(env), replyTo: env.OWNER_EMAIL || undefined, ...mail })
+  const r = await sendEmail(env, { to: o.cust_email, bcc: ownerCopy(env), replyTo: ownerCopy(env), ...mail })
     .catch((e) => ({ ok: false, error: e?.message }));
   if (!r.ok) console.error("unpaid reminder email failed", o.receipt, r.error);
 
@@ -201,7 +201,7 @@ export async function runCart(env, userId, stamp) {
 
   const back = await backLink(env, { userId: u.id });
   const mail = cartEmail(env, u, items, back);
-  const r = await sendEmail(env, { to: u.email, bcc: ownerCopy(env), replyTo: env.OWNER_EMAIL || undefined, ...mail })
+  const r = await sendEmail(env, { to: u.email, bcc: ownerCopy(env), replyTo: ownerCopy(env), ...mail })
     .catch((e) => ({ ok: false, error: e?.message }));
   if (!r.ok) console.error("cart reminder email failed", u.id, r.error);
 

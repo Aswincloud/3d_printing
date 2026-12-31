@@ -4,7 +4,7 @@
 // what the shop sells — which today it cannot, because the catalogue is fetched
 // by JavaScript and there is no sitemap telling a crawler which URLs exist.
 
-import { esc, rupees } from "./lib.js";
+import { esc, rupees, ownerCopy } from "./lib.js";
 import { shippingConfig, shippingLine } from "./shop.js";
 
 // The five policy pages plus the homepage. Static because they are, and because
@@ -165,7 +165,7 @@ const BUSINESS = (env) => {
     "@id": base + "/#store",
     name: env.APP_NAME || "AswinPrints",
     url: base,
-    email: env.OWNER_EMAIL || "aswin@aswincloud.com",
+    email: ownerCopy(env),
     // The address Razorpay required on /contact. Kept identical: two different
     // addresses for one business is worse than none.
     address: {

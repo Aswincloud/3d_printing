@@ -2,7 +2,7 @@
 // authenticated by the positional gate in index.js — these functions never
 // check auth themselves, so the gate must stay above them in the router.
 
-import { json, bad, uid, now, sendEmail, ownerCopy, statusLabel, percentOff, trackingUrlFor } from "./lib.js";
+import { json, bad, uid, now, sendEmail, ownerCopy, selectIn, statusLabel, percentOff, trackingUrlFor } from "./lib.js";
 import { refundPayment, paymentsConfigured } from "./razorpay.js";
 import { orderShippedEmail, orderInProductionEmail, orderDeliveredEmail, ordersShippedTogetherEmail } from "./emails.js";
 import { sendOrderShipment, sendPaymentReminder, sendCombinedShipment } from "./invoicing.js";
@@ -236,6 +236,14 @@ async function planRowsFor(env, entries) {
   const { results: existing } = await env.DB.prepare(`SELECT slug, image FROM products`).all();
   const takenSlugs = new Set((existing || []).map((r) => r.slug));
   const alreadyListed = new Set((existing || []).map((r) => String(r.image || "").replace(/^.*\//, "")));
+  // A photo can also belong to a product WITHOUT being its main image: as one of
+  // its extra views, or marked as a spare. unlistedImages() already keeps both
+  // out of the list this is fed from, so the dashboard never offers them — but
+  // this is the check that counts, and it looked only at the main image. A
+  // request naming one directly got a second, live product made from another
+  // product's photo.
+  const extraViews = await usedImagePaths(env);
+  const spares = await readExtraImages(env);
 
   const seen = new Set();
   const rows = [];
@@ -254,6 +262,8 @@ async function planRowsFor(env, entries) {
     if (seen.has(file)) return { error: `"${file}" is selected twice.` };
     seen.add(file);
     if (alreadyListed.has(file)) return { error: `"${file}" is already a product.` };
+    if (extraViews.has(file)) return { error: `"${file}" is already one of a product's photos.` };
+    if (spares.has(file)) return { error: `"${file}" is marked as an extra photo. Unmark it first.` };
 
     // The row's own name if it has one. A camera-default filename yields nothing to
     // name a product after, and blocking the whole batch for that would be worse
@@ -1057,11 +1067,10 @@ export async function bulkUpdateProducts(env, body) {
   // Confirm every id exists before touching anything — otherwise a typo'd id
   // would silently update nothing while reporting success.
   const ids = planned.map((p) => p.id);
-  const ph = ids.map(() => "?").join(",");
-  const { results } = await env.DB.prepare(
-    `SELECT id, price_paise, compare_at_paise FROM products WHERE id IN (${ph})`
-  ).bind(...ids).all();
-  const byId = new Map((results || []).map((r) => [r.id, r]));
+  // selectIn, not one IN list: this route accepts 200 ids and D1 binds 100.
+  const results = await selectIn(env, (ph) =>
+    `SELECT id, price_paise, compare_at_paise FROM products WHERE id IN (${ph})`, ids);
+  const byId = new Map(results.map((r) => [r.id, r]));
   const missing = ids.filter((i) => !byId.has(i));
   if (missing.length) {
     return bad(`${missing.length} product(s) in this request no longer exist. Reload and try again.`, 409);
@@ -1086,11 +1095,10 @@ export async function bulkUpdateProducts(env, body) {
 
   await env.DB.batch(stmts);
 
-  const { results: rows } = await env.DB.prepare(
-    `SELECT id, slug, name, price_paise, visible FROM products WHERE id IN (${ph})`
-  ).bind(...ids).all();
+  const rows = await selectIn(env, (ph) =>
+    `SELECT id, slug, name, price_paise, visible FROM products WHERE id IN (${ph})`, ids);
 
-  return json({ ok: true, updated: planned.length, products: rows || [] });
+  return json({ ok: true, updated: planned.length, products: rows });
 }
 
 // Deleting a product must never alter order history: order_items snapshots the
@@ -1154,12 +1162,11 @@ export async function listOrders(env, url) {
   // One query for all line items rather than N+1.
   let items = [];
   if (list.length) {
-    const ph = list.map(() => "?").join(",");
-    const r = await env.DB.prepare(
+    // ?limit= goes to 200 and D1 binds 100, hence selectIn. Each order's lines
+    // come back in one slice, so ORDER BY pos still orders them within an order.
+    items = await selectIn(env, (ph) =>
       `SELECT order_id, name, price_paise, qty, personalisation, pos, design_id <> '' AS has_print FROM order_items
-        WHERE order_id IN (${ph}) ORDER BY pos`
-    ).bind(...list.map((o) => o.id)).all();
-    items = r.results || [];
+        WHERE order_id IN (${ph}) ORDER BY pos`, list.map((o) => o.id));
   }
 
   const byOrder = new Map();
@@ -1344,7 +1351,7 @@ export async function applyStageFromInvoicer(env, { receipt, kind, courier, trac
     const send = sendEmail(env, {
       to: merged.cust_email,
       bcc: ownerCopy(env),
-      replyTo: env.OWNER_EMAIL || "aswin@aswincloud.com",
+      replyTo: ownerCopy(env),
       subject: mail.subject(merged), html: mail.html(env, merged), text: mail.text(merged),
     }).then((r) => { if (!r.ok) console.error(`${kind} email (from invoicer) failed`, receipt, r.status, r.error); });
     if (ctx?.waitUntil) ctx.waitUntil(send); else await send;
@@ -1419,7 +1426,7 @@ export async function shipTogether(env, body, ctx = null) {
     const send = sendEmail(env, {
       to: ship.cust_email,
       bcc: ownerCopy(env),
-      replyTo: env.OWNER_EMAIL || "aswin@aswincloud.com",
+      replyTo: ownerCopy(env),
       subject: `Your ${ordered.length} orders have shipped — ${receipts}`,
       html: ordersShippedTogetherEmail(env, ship, ordered, { courier, tracking, trackingUrl: trackingUrlFor(courier, tracking) }),
       text: `Your orders ${receipts} have shipped together in one parcel.\n`
@@ -1491,10 +1498,16 @@ export async function updateOrder(env, id, body, ctx = null) {
   // it, the webhook marking this order paid between the read and this write was
   // overwritten: the customer got "Order confirmed" and the row said cancelled.
   // Same guard shipTogether and the invoicer sync already carry.
+  //
+  // Guarded whenever a status is WRITTEN, not only when it changes. A re-save
+  // of the current status (with a note, say) still puts `status = ?` in the SET
+  // list, so unguarded it wrote the stale status back over a payment that
+  // landed in between — the same overwrite by another door.
+  const writesStatus = "status" in body;
   let where = "WHERE id = ?";
-  if (entered) { where += " AND status = ?"; args.push(order.status); }
+  if (writesStatus) { where += " AND status = ?"; args.push(order.status); }
   const upd = await env.DB.prepare(`UPDATE orders SET ${sets.join(", ")} ${where}`).bind(...args).run();
-  if (entered && upd.meta?.changes === 0) {
+  if (writesStatus && upd.meta?.changes === 0) {
     return bad("This order changed while you were looking at it. Refresh and try again.", 409);
   }
 
@@ -1515,7 +1528,7 @@ export async function updateOrder(env, id, body, ctx = null) {
     const send = sendEmail(env, {
       to: merged.cust_email,
       bcc: ownerCopy(env),
-      replyTo: env.OWNER_EMAIL || "aswin@aswincloud.com",
+      replyTo: ownerCopy(env),
       subject: mail.subject(merged),
       html: mail.html(env, merged),
       text: mail.text(merged),

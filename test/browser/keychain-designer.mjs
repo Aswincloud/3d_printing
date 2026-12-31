@@ -98,5 +98,42 @@ for (const [engine, name] of [[chromium, 'chromium'], [webkit, 'webkit']]) {
   ok('[chromium] the base keychain card goes to the designer, adds nothing', went && (!cart || cart === '[]'), `went=${went} cart=${cart}`);
   await b.close();
 }
+// A design in any style shows in the cart and the checkout summary. The cart
+// once decoded only the four-field heart id, so the other nine styles were
+// counted in neither while the order still sent — and charged — them. Beside it,
+// a line whose product has left the shop: hidden by the drawer, so it must not
+// be sent either (the server refuses the whole basket for it).
+{
+  const b = await chromium.launch();
+  const p = await b.newPage({ viewport: { width: 1280, height: 860 } });
+  const errs = []; p.on('pageerror', (e) => errs.push(e.message));
+  await p.route('**/api/**', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"signedIn":false}' }));
+  await p.route('**/api/products', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+    products: [{ id: 'kc1', slug: 'custom-name-keychain', name: 'Custom Name Keychain', price_paise: 19900, image: 'assets/images/plate_keychains.jpg', images: [], category: 'functional', visible: 1 }],
+    shipping: { flat_paise: 0, free_threshold_paise: 200000 }, sales: [] }) }));
+  const charm = designId({ text: 'Zoya', font: 'hand', base: 'white', ink: 'pink', style: 'charm', accent: 'gold' });
+  const plain = designId({ text: 'Ravi', font: 'script', base: 'red', style: 'bubble' });
+  await p.addInitScript((cart) => localStorage.setItem('ap_cart', cart),
+    JSON.stringify([{ id: charm, qty: 2 }, { id: plain, qty: 1 }, { id: 'left-the-shop', qty: 1 }]));
+  await p.goto(BASE + '/index.html', { waitUntil: 'load' }); await p.waitForTimeout(1200);
+  ok('[chromium] the badge counts designs in every style', (await p.textContent('#cartBadge')) === '3', await p.textContent('#cartBadge'));
+  await p.click('#cartBtn'); await p.waitForTimeout(300);
+  const rows = await p.$$eval('#cartBody .cart-item', (rs) => rs.map((r) => [
+    r.querySelector('.cart-item-name')?.textContent, r.querySelector('.cart-item-design')?.textContent,
+    r.querySelector('.cart-item-price')?.textContent]));
+  ok('[chromium] the drawer lists both designs', rows.length === 2
+    && rows[0][0] === 'Custom Name Keychain — "Zoya"' && rows[1][0] === 'Custom Name Keychain — "Ravi"', JSON.stringify(rows));
+  ok('[chromium] each says its style, font and colours',
+    rows[0]?.[1] === 'Flower charm · Handwritten font · White base, Pink text, Gold flower'
+    && rows[1]?.[1] === 'Bubble script · Script font · Red, one colour', JSON.stringify(rows));
+  ok('[chromium] at the price the server charges (₹299 multi-colour, ₹199 one)',
+    /^₹299 × 2 = ₹598$/.test(rows[0]?.[2] || '') && /^₹199 × 1 = ₹199$/.test(rows[1]?.[2] || ''), JSON.stringify(rows));
+  const sent = await p.evaluate(() => checkoutItems().map((it) => it.id));
+  ok('[chromium] checkout sends exactly the lines shown', JSON.stringify(sent) === JSON.stringify([charm, plain]), JSON.stringify(sent));
+  const kept = await p.evaluate(() => JSON.parse(localStorage.getItem('ap_cart')).length);
+  ok('[chromium] the hidden line stays in storage (it may be relisted)', kept === 3, String(kept));
+  ok('[chromium] no page errors', errs.length === 0, errs.join(' | '));
+  await b.close();
+}
 console.log(fail ? `\n${fail} failed` : '\nall keychain-designer checks passed');
 process.exit(fail ? 1 : 0);

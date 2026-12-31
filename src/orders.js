@@ -589,7 +589,7 @@ async function handleQuotePaid(env, ctx, evt) {
 // `closedOrder` is the other way money can arrive unrecorded: the order exists
 // but was cancelled before the payment landed (see handleOrderPaid).
 function alertUnmatchedPayment(env, ctx, { reason, receipt, link, rzpOrder, payment, closedOrder = false }) {
-  const owner = env.OWNER_EMAIL || "aswin@aswincloud.com";
+  const owner = ownerCopy(env);
   const amountPaise = Number(rzpOrder?.amount_paid ?? payment?.amount ?? link?.amount) || 0;
 
   const detail = {
@@ -735,7 +735,7 @@ async function handleOrderPaid(env, ctx, evt) {
 // in handleOrderPaid's `changes === 0` check and handleQuotePaid's `order_id`
 // check.
 function notifyPaid(env, ctx, paid, items) {
-  const owner = env.OWNER_EMAIL || "aswin@aswincloud.com";
+  const owner = ownerCopy(env);
 
   ctx.waitUntil(Promise.all([
     sendEmail(env, {

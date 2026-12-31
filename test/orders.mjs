@@ -1329,6 +1329,25 @@ section("payment_link.paid — an unmatched payment raises the alarm");
   ok("states the amount", /499/.test(blob), blob.slice(0, 0) || "amount missing");
 }
 
+// OWNER_EMAIL may list several owners (the admin allowlist splits on commas).
+// Mail needs ONE address: the whole list used as a single recipient or reply-to
+// is not an address at all, and the send is refused — losing exactly this alarm.
+section("owner mail with several owners configured — one address, not the list");
+{
+  const env = { ...ENV(), OWNER_EMAIL: "first@example.com, second@example.com" };
+  const calls = stubFetch();
+  const raw = linkPaidBody("QT-NOSUCH2", 49900);
+  const sig = await hmacHex(raw, WEBHOOK_SECRET);
+  const ctx = makeCtx();
+  await razorpayWebhook(webhookReq(raw, sig, "evt_alert_multi"), env, ctx);
+  await settle(ctx);
+  const mail = calls.resend[0];
+  const to = [].concat(mail?.to ?? []);
+  ok("the alarm is still sent", Boolean(mail), String(calls.resend.length));
+  ok("addressed to the first owner alone", to.length === 1 && to[0] === "first@example.com", JSON.stringify(mail?.to));
+  ok("no field carries the comma-joined list", !JSON.stringify(mail).includes("first@example.com, second"), JSON.stringify(mail));
+}
+
 section("payment_link.paid — no reference at all also raises it");
 {
   const env = ENV(); const calls = stubFetch();

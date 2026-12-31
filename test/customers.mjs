@@ -1005,6 +1005,23 @@ section("OAuth callback — customers");
     ok("still no account created", env.DB._db.users.length === 0);
   }
 
+  // An address the provider did not verify proves nothing about who owns it,
+  // so it must not sign anyone in — least of all as the owner.
+  {
+    const env = ENV();
+    const res = await loginCallback(env, "google",
+      await oauthReq("n10", { email: OWNER, provider: "microsoft", providerUserId: "ms-1", emailVerified: false }));
+    const ck = cookiesOf(res);
+    ok("unverified email → denied", res.headers.get("location").includes("auth=denied"), res.headers.get("location"));
+    ok("…no customer session", !ck.includes("ap_user="));
+    ok("…no admin session", !ck.includes("ap_session="));
+    ok("…no account created or linked", env.DB._db.users.length === 0);
+    // The same address, verified, still signs in.
+    const fine = await loginCallback(env, "google",
+      await oauthReq("n11", { email: OWNER, provider: "google", providerUserId: "g-o3", emailVerified: true }));
+    ok("a verified email is unaffected", cookiesOf(fine).includes("ap_user="));
+  }
+
   // An empty email from the provider must not create a blank account.
   {
     const env = ENV();

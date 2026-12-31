@@ -163,6 +163,10 @@ document.getElementById('productGrid')?.addEventListener('click', (e) => {
 // preventDefault-ed to stop it scrolling the page instead.
 document.getElementById('productGrid')?.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' && e.key !== ' ') return;
+  // A real button inside the photo (Share, the owner's Pin) handles its own
+  // Enter/Space. Without this the key was swallowed here and opened the product
+  // page instead, so neither button could be used from the keyboard.
+  if (e.target.closest?.('button, a, input')) return;
   const media = e.target.closest?.('.product-media');
   if (!media) return;
   e.preventDefault();
@@ -517,7 +521,12 @@ document.querySelectorAll('a[href^="#"]').forEach(a => {
     if (href === '#') { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
     let target = null;
     try { target = document.querySelector(href); } catch { /* not a valid id */ }
-    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (!target) return;
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    // The skip link has to MOVE FOCUS, not just the viewport, or the next Tab
+    // lands back in the nav it was meant to skip. <main> carries tabindex="-1"
+    // for exactly this.
+    if (a.classList.contains('skip-link')) target.focus({ preventScroll: true });
   });
 });
 
@@ -543,20 +552,45 @@ const isDesignLine = (id) => typeof id === 'string' && id.startsWith('kc~');
 // in a second colour ₹299 — PRICE_ONE/TWO in src/keychain.js). DISPLAY ONLY:
 // priceCart() decodes and validates the design and sets the real price.
 const KC_SLUG = 'custom-name-keychain';
+// A heart design is four fields; every other style adds [style, accent] — the
+// same two shapes designId() in src/keychain.js mints and parseDesign() accepts.
+// Accepting only four here hid every non-heart design from the cart, the badge
+// and the checkout summary while the order still carried (and charged) it.
 function decodeDesign(id) {
   try {
     const b = atob(id.slice(3).replace(/-/g, '+').replace(/_/g, '/'));
     const a = JSON.parse(new TextDecoder().decode(Uint8Array.from(b, (c) => c.charCodeAt(0))));
-    return Array.isArray(a) && a.length === 4 && typeof a[0] === 'string' ? { text: a[0], font: a[1], base: a[2], ink: a[3] } : null;
+    if (!Array.isArray(a) || (a.length !== 4 && a.length !== 6)) return null;
+    if (!a.every((v) => typeof v === 'string') || !a[0]) return null;
+    const base = a[2];
+    return { text: a[0], font: a[1], base, ink: a[3] || base, style: a[4] || 'heart', accent: a[5] || base };
   } catch { return null; }
+}
+// More than one colour — twoColour() in src/keychain.js: the text OR the accent
+// part differs from the base.
+const designTwoColour = (d) => d.ink !== d.base || d.accent !== d.base;
+// What tells two designs apart in the cart — designSummary() in src/keychain.js,
+// minus the text, which is already in the line's name.
+const KC_COLOURS = { white: 'White', black: 'Black', brown: 'Choco brown', gold: 'Gold', orange: 'Orange', blue: 'Blue', red: 'Red', green: 'Green', pink: 'Pink', skin: 'Skin' };
+const KC_FONTS = { script: 'Script', brush: 'Brush', hand: 'Handwritten', rounded: 'Rounded' };
+const KC_STYLES = { bubble: 'Bubble script', double: 'Double outline', topring: 'Script, ring on top', classic: 'Classic script', chunky: 'Chunky bubble', charm: 'Flower charm', initial: 'Big initial', shadow: 'Drop shadow', ribbon: 'Ribbon bow' };
+function designLabel(d) {
+  const col = (c) => KC_COLOURS[c] || c;
+  const parts = [];
+  if (!designTwoColour(d)) parts.push(col(d.base) + ', one colour');
+  else {
+    parts.push(col(d.base) + ' base');
+    if (d.ink !== d.base) parts.push(col(d.ink) + ' text');
+    if (d.accent !== d.base) parts.push(col(d.accent) + ' ' + (d.style === 'charm' ? 'flower' : d.style === 'ribbon' ? 'bow' : 'outline'));
+  }
+  return (KC_STYLES[d.style] ? KC_STYLES[d.style] + ' · ' : '') + (KC_FONTS[d.font] || d.font) + ' font · ' + parts.join(', ');
 }
 function cartProduct(id) {
   if (!isDesignLine(id)) return catalogue.find((c) => c.id === id);
   const base = catalogue.find((c) => c.slug === KC_SLUG);
   const d = decodeDesign(id);
   if (!base || !d) return undefined;
-  const two = d.ink && d.ink !== d.base;
-  return { ...base, id, name: base.name + ' — "' + d.text + '"', price_paise: two ? 29900 : 19900,
+  return { ...base, id, name: base.name + ' — "' + d.text + '"', price_paise: designTwoColour(d) ? 29900 : 19900,
            personalise_label: '', design: d };
 }
 const MAX_QTY = 100; // mirrors MAX_QTY in src/shop.js
@@ -2002,12 +2036,9 @@ function renderCart() {
     // A custom keychain: which font and colours, so two designs can be told apart.
     let designLine = null;
     if (p.design) {
-      const COL = { white: 'White', black: 'Black', brown: 'Choco brown', gold: 'Gold', orange: 'Orange', blue: 'Blue', red: 'Red', green: 'Green', pink: 'Pink', skin: 'Skin' };
-      const FON = { bold: 'Bold', classic: 'Classic', serif: 'Serif', rounded: 'Rounded' };
       designLine = document.createElement('div');
       designLine.className = 'cart-item-design';
-      designLine.textContent = (FON[p.design.font] || '') + ' font · ' +
-        (p.design.ink && p.design.ink !== p.design.base ? (COL[p.design.base] || '') + ' base, ' + (COL[p.design.ink] || '') + ' text' : (COL[p.design.base] || '') + ', one colour');
+      designLine.textContent = designLabel(p.design);
     }
 
     const price = document.createElement('div');
@@ -2374,7 +2405,14 @@ checkoutForm?.querySelector('[name="co_promo"]')?.addEventListener('input', () =
 //
 // null = normal checkout, charge the cart.
 let buyNowItems = null;
-const checkoutItems = () => buyNowItems || readCart();
+//
+// The cart branch sends only the lines the summary SHOWS. The drawer hides (and
+// deliberately keeps in storage) a line whose product has left the catalogue;
+// sending it anyway made the server refuse the whole basket for an item the
+// customer could neither see nor remove. With no catalogue loaded nothing can be
+// resolved, so the cart goes as it is and the server decides.
+const checkoutItems = () => buyNowItems
+  || (catalogue.length ? readCart().filter((it) => cartProduct(it.id)) : readCart());
 
 // ── the buy-now handoff from a product page ───────────────────────
 //
@@ -2446,10 +2484,34 @@ function takePromoHandoff() {
   if ((checkoutForm.querySelector('[name="co_email"]')?.value || '').trim()) applyPromo();
 }
 
+// Closing a dialog puts focus back where it was when the dialog opened. Without
+// it focus fell to <body>, and a keyboard or screen-reader user was returned to
+// the top of the page each time they closed sign-in, checkout or settings.
+//
+// Function declarations with the state hung on one of them, not a `const`
+// beside them: these are called from handlers all over this file, and a
+// declaration is usable from every line of it.
+function rememberOpener(modal) {
+  if (!modal.hidden) return;                      // already open: keep the first
+  (rememberOpener.seen ||= new Map()).set(modal, document.activeElement);
+}
+function restoreOpener(modal) {
+  const el = rememberOpener.seen?.get(modal);
+  rememberOpener.seen?.delete(modal);
+  if (!el || el === document.body || !el.isConnected) return;
+  // Not into something that has since been hidden or made inert (the cart
+  // drawer closes behind checkout), and not out from under another dialog that
+  // opened in the meantime (the receipt, after a payment).
+  if (el.closest('[inert], [hidden]') || el.offsetParent === null) return;
+  if ([...document.querySelectorAll('.checkout-modal[aria-modal="true"]')].some((m) => !m.hidden)) return;
+  el.focus({ preventScroll: true });
+}
+
 function openCheckout(items = null) {
   if (!checkoutModal) return;
   buyNowItems = items;
   if (!checkoutItems().length) { buyNowItems = null; return; }
+  rememberOpener(checkoutModal);
   // A fresh attempt: undo the "Payment sent" state a failed confirmation leaves.
   if (!checkoutBusy) { paymentSent = false; setCheckoutBusy(false); }
   coClearAll();
@@ -2484,6 +2546,7 @@ function closeCheckout() {
   checkoutOverlay.hidden = true;
   checkoutModal.setAttribute('aria-hidden', 'true');
   document.body.style.overflow = '';
+  restoreOpener(checkoutModal);
   // Clear the override, or the NEXT checkout would silently charge for the
   // single item this one was for. Cleared on close rather than on success
   // because a cancelled or failed payment leaves the modal by this path too.
@@ -2504,6 +2567,35 @@ checkoutForm?.querySelectorAll('input, textarea').forEach((el) => {
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && checkoutModal && !checkoutModal.hidden) closeCheckout();
+});
+
+// Every dialog built on .checkout-modal (sign-in, checkout, account settings,
+// the receipt) says aria-modal="true", which promises the page behind it is out
+// of reach. Nothing enforced that: Tab walked off the last field into the shop
+// underneath. One listener for all four.
+//
+// It moves focus itself on every Tab rather than only wrapping at the ends (as
+// quote-modal.js does): which controls Tab stops on is the browser's choice —
+// Safari skips buttons and links unless a setting is changed — so "the last
+// focusable element" is not a thing two engines agree on, and a wrap that waits
+// for it can be stepped over.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return;
+  const modal = [...document.querySelectorAll('.checkout-modal[aria-modal="true"]')]
+    .find((m) => !m.hidden);
+  if (!modal) return;
+  const focusable = [...modal.querySelectorAll(
+    'button, input, textarea, select, a[href], [tabindex]:not([tabindex="-1"])',
+  )].filter((n) => !n.disabled && n.type !== 'hidden' && n.tabIndex !== -1 && n.offsetParent !== null);
+  if (!focusable.length) return;
+  e.preventDefault();
+  const at = focusable.indexOf(document.activeElement);
+  const step = e.shiftKey ? -1 : 1;
+  // From outside the dialog (at === -1): forwards lands on the first control,
+  // backwards on the last.
+  const next = at === -1 ? (e.shiftKey ? focusable.length - 1 : 0)
+    : (at + step + focusable.length) % focusable.length;
+  focusable[next].focus();
 });
 
 /* ── submit → Razorpay ─────────────────────────────────────────── */
@@ -2754,6 +2846,11 @@ function closeReceipt() {
 
 document.getElementById('receiptClose')?.addEventListener('click', closeReceipt);
 document.getElementById('receiptOverlay')?.addEventListener('click', closeReceipt);
+// Escape closes every other dialog on the page; this one had only its button.
+document.addEventListener('keydown', (e) => {
+  const modal = document.getElementById('receiptModal');
+  if (e.key === 'Escape' && modal && !modal.hidden) closeReceipt();
+});
 
 
 /* ===== QUOTE FOR A SPECIFIC ITEM ===== */
@@ -3127,6 +3224,7 @@ function openSettings() {
   const waBox = document.getElementById('setWaOffers');
   if (waBox) waBox.checked = Boolean(currentUser.wa_offers);
 
+  rememberOpener(settingsModal);
   settingsModal.hidden = false;
   settingsOverlay.hidden = false;
   settingsModal.setAttribute('aria-hidden', 'false');
@@ -3140,6 +3238,7 @@ function closeSettings() {
   settingsOverlay.hidden = true;
   settingsModal.setAttribute('aria-hidden', 'true');
   document.body.style.overflow = '';
+  restoreOpener(settingsModal);
 }
 
 document.getElementById('menuSettings')?.addEventListener('click', () => {
@@ -3199,6 +3298,7 @@ function openSignin() {
   siClear('si_email'); siClear('si_code');
   document.getElementById('siCodeForm').hidden = true;
   document.getElementById('siEmailForm').hidden = false;
+  rememberOpener(signinModal);
   signinModal.hidden = false;
   signinOverlay.hidden = false;
   signinModal.setAttribute('aria-hidden', 'false');
@@ -3213,6 +3313,7 @@ function closeSignin() {
   signinOverlay.hidden = true;
   signinModal.setAttribute('aria-hidden', 'true');
   document.body.style.overflow = '';
+  restoreOpener(signinModal);
 }
 
 document.getElementById('signinClose')?.addEventListener('click', closeSignin);

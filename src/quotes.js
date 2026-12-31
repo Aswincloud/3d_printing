@@ -8,7 +8,7 @@
 // in index.js and are deliberately absent from AGENT_ROUTES: this surface reads
 // customer names, emails and phone numbers, and mints live payment links.
 
-import { json, bad, uid, now, sendEmail, ownerCopy } from "./lib.js";
+import { json, bad, uid, now, sendEmail, ownerCopy, selectIn } from "./lib.js";
 import { createPaymentLink, paymentsConfigured, QUOTE_MIN_PAISE, QUOTE_MAX_PAISE } from "./razorpay.js";
 import { quotationEmail } from "./emails.js";
 
@@ -45,11 +45,9 @@ export async function listQuotes(env, url) {
   const orderIds = rows.map((r) => r.order_id).filter(Boolean);
   const needsAddress = new Set();
   if (orderIds.length) {
-    const ph = orderIds.map(() => "?").join(",");
-    const { results: os } = await env.DB.prepare(
-      `SELECT id, receipt, addr_line FROM orders WHERE id IN (${ph})`
-    ).bind(...orderIds).all();
-    for (const o of os || []) if (!String(o.addr_line || "").trim()) needsAddress.add(o.id);
+    const os = await selectIn(env, (ph) =>
+      `SELECT id, receipt, addr_line FROM orders WHERE id IN (${ph})`, orderIds);
+    for (const o of os) if (!String(o.addr_line || "").trim()) needsAddress.add(o.id);
   }
 
   const { results: counts } = await env.DB.prepare(
@@ -61,6 +59,13 @@ export async function listQuotes(env, url) {
     counts: Object.fromEntries((counts || []).map((c) => [c.status, c.n])),
   });
 }
+
+// A reply in progress holds the quote's link column with a placeholder of this
+// shape until the real Razorpay link id replaces it. See replyToQuote().
+const CLAIM_PREFIX = "pending:";
+const CLAIM_STALE_MS = 2 * 60 * 1000;
+const isClaim = (v) => String(v || "").startsWith(CLAIM_PREFIX);
+const ALREADY_SENT = "A payment link has already been sent for this quote.";
 
 // ── POST /api/admin/quotes/:id/reply ──────────────────────────────
 // Prices the job, creates a Razorpay payment link, and sends the quotation.
@@ -76,8 +81,13 @@ export async function replyToQuote(env, id, body) {
   // payable links for one job, and the second payment arrives with no way to
   // tell it from a real second order. The column is UNIQUE as well, so this is
   // belt and braces rather than the only guard.
-  if (q.rzp_plink_id) {
-    return bad("A payment link has already been sent for this quote.", 409);
+  //
+  // This read is only the early answer. Two overlapping requests both pass it —
+  // the Razorpay call below takes long enough for a double click or a second tab
+  // to land inside — and the UNIQUE column does not catch that, because the two
+  // links have different ids. The claim further down is what decides.
+  if (q.rzp_plink_id && !isClaim(q.rzp_plink_id)) {
+    return bad(ALREADY_SENT, 409);
   }
 
   // Rupees in, paise stored — same convention as the product editor, and the
@@ -94,6 +104,25 @@ export async function replyToQuote(env, id, body) {
   const days = Math.max(1, Math.min(60, parseInt(body?.expiry_days, 10) || DEFAULT_EXPIRY_DAYS));
   const expiresAt = now() + days * 24 * 60 * 60 * 1000;
 
+  // CLAIM the quote before asking Razorpay for anything. One conditional UPDATE,
+  // so of any number of simultaneous replies exactly one changes the row and the
+  // rest are told a link is already on its way; nobody else creates a link.
+  //
+  // A claim is taken over once it is CLAIM_STALE_MS old. It is released below on
+  // every failure this code can see, but a Worker that dies mid-request releases
+  // nothing, and a quote that could never be answered again would be worse than
+  // the race this closes.
+  const claim = CLAIM_PREFIX + uid();
+  const claimed = await env.DB.prepare(
+    `UPDATE quotes SET rzp_plink_id = ?, updated_at = ?
+      WHERE id = ? AND (rzp_plink_id IS NULL
+                        OR (rzp_plink_id LIKE 'pending:%' AND updated_at < ?))`
+  ).bind(claim, now(), id, now() - CLAIM_STALE_MS).run();
+  if (!claimed.meta?.changes) return bad(ALREADY_SENT, 409);
+  const release = () => env.DB.prepare(
+    `UPDATE quotes SET rzp_plink_id = NULL WHERE id = ? AND rzp_plink_id = ?`
+  ).bind(id, claim).run().catch((e) => console.error("quote claim not released", q.receipt, e?.message || e));
+
   const base = (env.APP_BASE_URL || "https://3d-prints.aswincloud.com").replace(/\/$/, "");
   const link = await createPaymentLink(env, {
     amountPaise,
@@ -105,9 +134,10 @@ export async function replyToQuote(env, id, body) {
     customer: { name: q.cust_name, email: q.cust_email, phone: q.cust_phone },
     expireBy: expiresAt,
     callbackUrl: `${base}/?quote=${encodeURIComponent(q.receipt)}`,
-  });
+  }).catch(async (e) => { await release(); throw e; });
 
   if (!link.ok) {
+    await release();
     console.error("payment link failed", q.receipt, link.status, link.error);
     return bad(link.error || "Razorpay wouldn't create the payment link.", 502);
   }
@@ -130,7 +160,7 @@ export async function replyToQuote(env, id, body) {
   const sent = await sendEmail(env, {
     to: q.cust_email,
     bcc: ownerCopy(env),
-    replyTo: env.OWNER_EMAIL || "aswin@aswincloud.com",
+    replyTo: ownerCopy(env),
     subject: `Your quote — ${q.receipt}`,
     html: quotationEmail(env, fresh),
     text: `Hi ${q.cust_name},\n\n${note}\n\nYour price: ₹${(amountPaise / 100).toFixed(2)}\n`

@@ -184,6 +184,15 @@ export async function loginCallback(env, provider, request) {
   const email = String(claims.email || "").trim().toLowerCase();
   if (!email) return fail("denied");
 
+  // Everything below treats the email as PROVEN: it links the identity to the
+  // account with that address, claims that address's guest orders, and hands an
+  // allowlisted address the admin cookie. The broker marks an address the
+  // provider did not verify (`emailVerified: false`); such an address is only a
+  // claim, so it stops here. The broker refuses these itself by default — this
+  // is the second line, so that a change of broker setting cannot quietly turn
+  // an unverified address into a sign-in.
+  if (claims.emailVerified === false) return fail("denied");
+
   // EVERYONE who gets this far is signed in as a customer. This used to reject
   // any non-owner, which made the OAuth path admin-only; now the three provider
   // buttons in the sign-in modal work for customers too.

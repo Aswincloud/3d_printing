@@ -212,7 +212,12 @@ zoom?.addEventListener('click', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && zoom && !zoom.hidden) closeZoom();
+  if (!zoom || zoom.hidden) return;
+  if (e.key === 'Escape') closeZoom();
+  // aria-modal says the page behind is out of reach; Tab used to walk straight
+  // into it, behind the photo. Close is the dialog's only control, so holding
+  // focus there is the whole of the containment.
+  if (e.key === 'Tab') { e.preventDefault(); el('pdpZoomClose')?.focus(); }
 });
 
 // ── quantity ──────────────────────────────────────────────────────
@@ -369,6 +374,9 @@ buyBtn?.addEventListener('click', async () => {
 el('pdpChoiceJustThis')?.addEventListener('click', async () => {
   const id = await resolveProductId();
   if (!id) return;
+  // Same rule as addToCart above: the keychain is bought as a design, and the
+  // server refuses the blank product, so this would open a checkout that fails.
+  if (location.pathname.replace(/\/+$/, '') === '/p/custom-name-keychain') { location.href = '/keychain'; return; }
   if (choiceBox) choiceBox.hidden = true;
   // The cart is left exactly as it was. Deliberately does NOT call addToCart:
   // adding then charging only that line would leave the item sitting in the cart
