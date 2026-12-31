@@ -219,6 +219,52 @@ async function run(engine, engineName) {
     await p3.close();
   }
 
+  // ── 6. the keyboard ──
+  {
+    const p4 = await b.newPage({ viewport: { width: 1280, height: 900 } });
+    const errs4 = []; p4.on('pageerror', (e) => errs4.push(String(e.message || e)));
+    await offline(p4); await stub(p4, { signedIn: false, puts: [], items: [] });
+    await p4.route('**/p/figure', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>figure</title>' }));
+    await p4.goto(BASE + '/index.html', { waitUntil: 'load' }); await settle(p4);
+
+    // The skip link scrolled to <main> and left focus where it was, so the next
+    // Tab went straight back into the nav it exists to skip.
+    await p4.focus('.skip-link'); await p4.keyboard.press('Enter'); await p4.waitForTimeout(200);
+    ok('the skip link moves focus to the content', await active(p4) === 'main', String(await active(p4)));
+
+    // Enter on a card's Share button was taken by the photo's own key handler
+    // and opened the product page; the button could not be used without a mouse.
+    const share = p4.locator('.product-card[data-slug="figure"] .product-share');
+    await share.focus(); await p4.keyboard.press('Enter'); await p4.waitForTimeout(400);
+    ok('Enter on Share stays on the page', /index\.html/.test(p4.url()), p4.url());
+    await share.focus(); await p4.keyboard.press(' '); await p4.waitForTimeout(400);
+    ok('Space on Share stays on the page', /index\.html/.test(p4.url()), p4.url());
+
+    // An aria-modal dialog keeps Tab inside it, in both directions.
+    await p4.evaluate(() => openSignin()); await p4.waitForTimeout(200);
+    const inModal = () => p4.evaluate(() => Boolean(document.activeElement?.closest('#signinModal')));
+    let kept = await inModal();
+    const stops = new Set();
+    for (let i = 0; i < 14 && kept; i++) { await p4.keyboard.press('Tab'); kept = await inModal(); stops.add(await active(p4)); }
+    ok('Tab stays inside the sign-in dialog', kept, String(await active(p4)));
+    ok('…and reaches its buttons as well as its field', stops.has('siEmail') && stops.has('signinClose') && stops.size >= 3, [...stops].join());
+    for (let i = 0; i < 14 && kept; i++) { await p4.keyboard.press('Shift+Tab'); kept = await inModal(); }
+    ok('…and so does Shift+Tab', kept, String(await active(p4)));
+    await p4.keyboard.press('Escape'); await p4.waitForTimeout(150);
+    ok('Escape closes it', await p4.locator('#signinModal').isHidden());
+
+    // The receipt was the one dialog Escape did not close.
+    await p4.evaluate(() => { for (const id of ['receiptModal', 'receiptOverlay']) document.getElementById(id).hidden = false; });
+    await p4.keyboard.press('Escape'); await p4.waitForTimeout(150);
+    ok('Escape closes the receipt', await p4.locator('#receiptModal').isHidden());
+
+    // The photo itself still opens the product from the keyboard.
+    await p4.focus('.product-card[data-slug="figure"] .product-media'); await p4.keyboard.press('Enter');
+    ok('Enter on the photo still opens the product', await p4.waitForURL(/\/p\/figure$/, { timeout: 4000 }).then(() => true, () => false), p4.url());
+    ok('no page errors from the keyboard checks', errs4.length === 0, errs4.join(' | '));
+    await p4.close();
+  }
+
   await b.close();
 }
 

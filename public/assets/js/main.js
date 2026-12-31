@@ -163,6 +163,10 @@ document.getElementById('productGrid')?.addEventListener('click', (e) => {
 // preventDefault-ed to stop it scrolling the page instead.
 document.getElementById('productGrid')?.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' && e.key !== ' ') return;
+  // A real button inside the photo (Share, the owner's Pin) handles its own
+  // Enter/Space. Without this the key was swallowed here and opened the product
+  // page instead, so neither button could be used from the keyboard.
+  if (e.target.closest?.('button, a, input')) return;
   const media = e.target.closest?.('.product-media');
   if (!media) return;
   e.preventDefault();
@@ -517,7 +521,12 @@ document.querySelectorAll('a[href^="#"]').forEach(a => {
     if (href === '#') { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
     let target = null;
     try { target = document.querySelector(href); } catch { /* not a valid id */ }
-    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (!target) return;
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    // The skip link has to MOVE FOCUS, not just the viewport, or the next Tab
+    // lands back in the nav it was meant to skip. <main> carries tabindex="-1"
+    // for exactly this.
+    if (a.classList.contains('skip-link')) target.focus({ preventScroll: true });
   });
 });
 
@@ -2535,6 +2544,35 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && checkoutModal && !checkoutModal.hidden) closeCheckout();
 });
 
+// Every dialog built on .checkout-modal (sign-in, checkout, account settings,
+// the receipt) says aria-modal="true", which promises the page behind it is out
+// of reach. Nothing enforced that: Tab walked off the last field into the shop
+// underneath. One listener for all four.
+//
+// It moves focus itself on every Tab rather than only wrapping at the ends (as
+// quote-modal.js does): which controls Tab stops on is the browser's choice —
+// Safari skips buttons and links unless a setting is changed — so "the last
+// focusable element" is not a thing two engines agree on, and a wrap that waits
+// for it can be stepped over.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return;
+  const modal = [...document.querySelectorAll('.checkout-modal[aria-modal="true"]')]
+    .find((m) => !m.hidden);
+  if (!modal) return;
+  const focusable = [...modal.querySelectorAll(
+    'button, input, textarea, select, a[href], [tabindex]:not([tabindex="-1"])',
+  )].filter((n) => !n.disabled && n.type !== 'hidden' && n.tabIndex !== -1 && n.offsetParent !== null);
+  if (!focusable.length) return;
+  e.preventDefault();
+  const at = focusable.indexOf(document.activeElement);
+  const step = e.shiftKey ? -1 : 1;
+  // From outside the dialog (at === -1): forwards lands on the first control,
+  // backwards on the last.
+  const next = at === -1 ? (e.shiftKey ? focusable.length - 1 : 0)
+    : (at + step + focusable.length) % focusable.length;
+  focusable[next].focus();
+});
+
 /* ── submit → Razorpay ─────────────────────────────────────────── */
 
 // Razorpay's checkout.js used to be a <script> in index.html, so every visitor
@@ -2783,6 +2821,11 @@ function closeReceipt() {
 
 document.getElementById('receiptClose')?.addEventListener('click', closeReceipt);
 document.getElementById('receiptOverlay')?.addEventListener('click', closeReceipt);
+// Escape closes every other dialog on the page; this one had only its button.
+document.addEventListener('keydown', (e) => {
+  const modal = document.getElementById('receiptModal');
+  if (e.key === 'Escape' && modal && !modal.hidden) closeReceipt();
+});
 
 
 /* ===== QUOTE FOR A SPECIFIC ITEM ===== */
