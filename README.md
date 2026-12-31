@@ -118,7 +118,7 @@ through to the Worker, so `/api/*` is handled in `src/`.
 │   ├── productpage.js           # /p/<slug> routing
 │   ├── seo.js                   # sitemap, robots, JSON-LD, homepage rewriting
 │   └── emails.js                # Email HTML templates
-├── migrations/                  # D1 schema (forward-only, 0001 … 0019)
+├── migrations/                  # D1 schema (forward-only, numbered 0001 …)
 ├── test/                        # Offline unit tests (`npm test`)
 │   └── browser/                 # Cross-engine layout checks (chromium + webkit)
 ├── wrangler.toml                # Worker + D1 config; vars only, no secrets
