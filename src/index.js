@@ -872,7 +872,7 @@ async function quote(request, env, ctx, body) {
     return bad("Email isn't configured yet. Please email aswin@aswincloud.com directly.", 503);
   }
 
-  const owner = env.OWNER_EMAIL || "aswin@aswincloud.com";
+  const owner = ownerCopy(env);
 
   // The owner copy is the one that must not be lost, so it's awaited and its
   // result decides the response. The customer acknowledgement is best-effort.

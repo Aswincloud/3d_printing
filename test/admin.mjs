@@ -448,7 +448,12 @@ function makeDB(seed = {}) {
       // times and the test would still see "4 rows written". The identical bug
       // hid a real defect in the invoicer's line items earlier today.
       const make = (args) => ({
-        bind: (...a) => make(a),
+        // D1 refuses more than 100 bound parameters; so does this, or a long
+        // IN list passes here and answers 500 in production.
+        bind: (...a) => {
+          if (a.length > 100) throw new Error("D1_ERROR: too many SQL variables");
+          return make(a);
+        },
         async all() { return { results: run(sql, args).results || [] }; },
         async first() { return run(sql, args).first ?? null; },
         async run() { return run(sql, args); },
@@ -618,6 +623,32 @@ section("admin products — pinning in bulk");
   ok("pinned alone is not an empty patch",
      (await read(await bulkUpdateProducts(envDB({ products: [PRODUCT] }),
        { items: [{ id: PRODUCT.id, pinned: true }] })))[0] === 200);
+}
+
+section("admin — lists longer than D1's 100 bound parameters");
+{
+  // The whole catalogue in one bulk pass (the route accepts 200).
+  const products = Array.from({ length: 150 }, (_, i) => ({ ...PRODUCT, id: `bulk-${i}`, slug: `bulk-${i}`, price_paise: 10000 }));
+  const env = envDB({ products });
+  const [status, out] = await read(await bulkUpdateProducts(env,
+    { items: products.map((p) => ({ id: p.id, price_paise: 20000 })) }));
+  ok("a bulk edit of 150 products succeeds", status === 200 && out.updated === 150, `${status} ${JSON.stringify(out).slice(0, 120)}`);
+  ok("every one of them is repriced", env.DB._db.products.every((p) => p.price_paise === 20000));
+  ok("and all 150 come back", out.products?.length === 150, String(out.products?.length));
+  const [missing] = await read(await bulkUpdateProducts(env,
+    { items: [...products.map((p) => ({ id: p.id, price_paise: 30000 })), { id: "no-such-product", price_paise: 30000 }] }));
+  ok("an unknown id among 151 still refuses the batch", missing === 409, String(missing));
+  ok("…and nothing was repriced", env.DB._db.products.every((p) => p.price_paise === 20000));
+
+  // The dashboard may ask for up to 200 orders; their lines are one IN list.
+  const orders = Array.from({ length: 150 }, (_, i) => ({ ...ORDER, id: `ord-${i}`, receipt: `AP-${String(i).padStart(8, "0")}`, created_at: 1000 + i }));
+  const order_items = orders.flatMap((o) => [
+    { order_id: o.id, name: "First", price_paise: 100, qty: 1, personalisation: "", pos: 0, design_id: "" },
+    { order_id: o.id, name: "Second", price_paise: 100, qty: 1, personalisation: "", pos: 1, design_id: "" }]);
+  const env2 = envDB({ orders, order_items });
+  const [st2, list] = await read(await listOrders(env2, new URL("http://x/api/admin/orders?limit=200")));
+  ok("150 orders list without error", st2 === 200 && list.orders?.length === 150, `${st2} ${list.orders?.length}`);
+  ok("each with its own lines, in order", list.orders.every((o) => o.items?.length === 2 && o.items[0].name === "First" && o.items[1].name === "Second"));
 }
 
 section("admin products — the former price");
@@ -1265,6 +1296,28 @@ section("orders — a status change does not overwrite a payment that landed mea
   ok("the cancel is refused (409)", st === 409, String(st));
   ok("the order stays paid", env.DB._db.orders[0].status === "paid", env.DB._db.orders[0].status);
   ok("the owner is told to refresh", /refresh/i.test(out.error || ""), out.error);
+}
+{
+  // The same race by another door: a re-save of the CURRENT status (to add a
+  // note) still writes `status = ?`, so it needs the same condition.
+  const env = envDB({ orders: [{ ...ORDER, status: "pending", paid_at: null }] });
+  const realPrepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = (sql) => {
+    if (/^\s*UPDATE orders SET status = \?/.test(sql)) env.DB._db.orders[0].status = "paid";
+    return realPrepare(sql);
+  };
+  const [st] = await read(await updateOrder(env, ORDER.id, { status: "pending", notes: "rang the customer" }));
+  ok("a same-status re-save is refused too (409)", st === 409, String(st));
+  ok("…and the order stays paid", env.DB._db.orders[0].status === "paid", env.DB._db.orders[0].status);
+}
+{
+  // With no race, re-saving the current status still works, and a save that
+  // sends no status at all is never made conditional.
+  const env = envDB({ orders: [{ ...ORDER, status: "shipped" }] });
+  const [st] = await read(await updateOrder(env, ORDER.id, { status: "shipped", notes: "fixed a typo" }));
+  ok("an uncontended same-status re-save succeeds", st === 200 && env.DB._db.orders[0].notes === "fixed a typo", String(st));
+  const [st2] = await read(await updateOrder(env, ORDER.id, { notes: "second note" }));
+  ok("a notes-only save succeeds", st2 === 200 && env.DB._db.orders[0].notes === "second note", String(st2));
 }
 
 // THE REGRESSION THIS FEATURE COULD HAVE CAUSED. refundOrder() guarded on

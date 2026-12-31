@@ -20,6 +20,25 @@ export function randToken(bytes = 32) {
 
 export const now = () => Date.now();
 
+// Rows for `… WHERE col IN (?, ?, …)` over a list of ANY length.
+//
+// D1 refuses a statement with more than 100 bound parameters, and the fakes the
+// tests run on do not — so a list that could pass 100 (a bulk edit of every
+// product, the dashboard asking for 200 orders) worked in every test and would
+// answer 500 in production. The list is bound in slices well under the cap and
+// the rows are returned together. `sqlFor(placeholders)` builds the statement;
+// an ORDER BY inside it therefore sorts within a slice, not across them.
+const IN_SLICE = 90;
+export async function selectIn(env, sqlFor, ids) {
+  const rows = [];
+  for (let i = 0; i < ids.length; i += IN_SLICE) {
+    const part = ids.slice(i, i + IN_SLICE);
+    const { results } = await env.DB.prepare(sqlFor(part.map(() => "?").join(","))).bind(...part).all();
+    for (const r of results || []) rows.push(r);
+  }
+  return rows;
+}
+
 // ── HMAC-SHA256 ───────────────────────────────────────────────────
 async function hmacKey(secret) {
   return crypto.subtle.importKey(

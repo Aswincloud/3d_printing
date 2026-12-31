@@ -19,7 +19,7 @@ function d1(db) {
     async all() { return { results: db.prepare(sql).all(...args) }; },
     async run() { const r = db.prepare(sql).run(...args); return { meta: { changes: Number(r.changes) } }; },
   });
-  return { prepare: (sql) => wrap(sql) };
+  return { prepare: (sql) => wrap(sql), batch: async (stmts) => { const out = []; for (const st of stmts) out.push(await st.run()); return out; } };
 }
 
 const PHOTOS = ["stand.jpg", "stand_side.jpg", "stand_red_front.jpg", "stand_blue_front.jpg", "new_owl.jpg"];
@@ -113,6 +113,29 @@ section("the photos migration 0034 marks");
   ok("all are out of the shop and nothing else is",
      (await cards(env)) === "new_owl.jpg,stand_blue_front.jpg,stand_red_front.jpg", await cards(env));
   ok("all can be put back from the dashboard", (await panel(env)).extras.length === 160);
+}
+
+section("a photo that already belongs to a product cannot be listed again");
+{
+  // The dashboard never offers these (unlistedImages hides them), so only a
+  // request that names one directly — the listing agent's, say — reaches this.
+  const { batchCreateProducts, hideImages } = await import("../src/admin.js");
+  const { db, env } = setup();
+  await setExtraImages(env, { images: ["stand_red_front.jpg"], extra: true });
+  const count = () => db.prepare("SELECT COUNT(*) AS n FROM products").get().n;
+
+  const [s1, o1] = await read(await batchCreateProducts(env, { items: [{ file: "stand_side.jpg", price_paise: 9900 }] }));
+  ok("another product's extra view → refused", s1 === 400 && /already one of a product/.test(o1.error || ""), JSON.stringify(o1));
+  const [s2, o2] = await read(await batchCreateProducts(env, { items: [{ file: "stand_red_front.jpg", price_paise: 9900 }] }));
+  ok("a photo marked as an extra → refused", s2 === 400 && /extra/.test(o2.error || ""), JSON.stringify(o2));
+  const [s3] = await read(await hideImages(env, { images: ["stand_side.jpg"] }));
+  ok("…and it cannot be turned into a hidden row either", s3 === 400, String(s3));
+  const [s4] = await read(await batchCreateProducts(env,
+    { items: [{ file: "new_owl.jpg", price_paise: 9900 }, { file: "stand_side.jpg", price_paise: 9900 }] }));
+  ok("one such photo refuses the whole batch", s4 === 400, String(s4));
+  ok("no product was created by any of it", count() === 1, String(count()));
+  const [s5] = await read(await batchCreateProducts(env, { items: [{ file: "new_owl.jpg", price_paise: 9900 }] }));
+  ok("a genuinely unused photo still lists", s5 === 201 && count() === 2, String(s5));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

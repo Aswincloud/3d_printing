@@ -8,7 +8,7 @@
 // in index.js and are deliberately absent from AGENT_ROUTES: this surface reads
 // customer names, emails and phone numbers, and mints live payment links.
 
-import { json, bad, uid, now, sendEmail, ownerCopy } from "./lib.js";
+import { json, bad, uid, now, sendEmail, ownerCopy, selectIn } from "./lib.js";
 import { createPaymentLink, paymentsConfigured, QUOTE_MIN_PAISE, QUOTE_MAX_PAISE } from "./razorpay.js";
 import { quotationEmail } from "./emails.js";
 
@@ -45,11 +45,9 @@ export async function listQuotes(env, url) {
   const orderIds = rows.map((r) => r.order_id).filter(Boolean);
   const needsAddress = new Set();
   if (orderIds.length) {
-    const ph = orderIds.map(() => "?").join(",");
-    const { results: os } = await env.DB.prepare(
-      `SELECT id, receipt, addr_line FROM orders WHERE id IN (${ph})`
-    ).bind(...orderIds).all();
-    for (const o of os || []) if (!String(o.addr_line || "").trim()) needsAddress.add(o.id);
+    const os = await selectIn(env, (ph) =>
+      `SELECT id, receipt, addr_line FROM orders WHERE id IN (${ph})`, orderIds);
+    for (const o of os) if (!String(o.addr_line || "").trim()) needsAddress.add(o.id);
   }
 
   const { results: counts } = await env.DB.prepare(
@@ -130,7 +128,7 @@ export async function replyToQuote(env, id, body) {
   const sent = await sendEmail(env, {
     to: q.cust_email,
     bcc: ownerCopy(env),
-    replyTo: env.OWNER_EMAIL || "aswin@aswincloud.com",
+    replyTo: ownerCopy(env),
     subject: `Your quote — ${q.receipt}`,
     html: quotationEmail(env, fresh),
     text: `Hi ${q.cust_name},\n\n${note}\n\nYour price: ₹${(amountPaise / 100).toFixed(2)}\n`
