@@ -128,6 +128,18 @@ section("spam");
   ok("another IP is unaffected", (await read(await submitReview(req("8.8.8.8"), env, GOOD, null)))[0] === 201);
 }
 {
+  // That cap is read before the insert, so simultaneous posts all see the same
+  // count. The edge limiter is what bounds a burst — exercised for real here.
+  const { rateLimit } = await import("../src/security.js");
+  const seen = [];
+  const env = { RL_QUOTE: { limit: async ({ key }) => { seen.push(key); return { success: seen.length <= 6 }; } } };
+  const post = () => rateLimit(new Request("http://x/api/reviews", { method: "POST", headers: { "cf-connecting-ip": "9.9.9.9" } }), env, new URL("http://x/api/reviews"));
+  const burst = await Promise.all(Array.from({ length: 40 }, post));
+  ok("a burst of posts is limited at the edge, before D1", burst.filter((r) => r === null).length === 6 && burst.filter((r) => r?.status === 429).length === 34);
+  ok("…keyed on the caller's address", seen.every((k) => k.endsWith(":9.9.9.9")));
+  ok("reading reviews is not limited", (await rateLimit(new Request("http://x/api/reviews"), env, new URL("http://x/api/reviews"))) === null);
+}
+{
   const env = envWith();
   ok("hidden product refused", (await read(await submitReview(req(), env, { ...GOOD, slug: "hidden-one" }, null)))[0] === 404);
   ok("unknown product refused", (await read(await submitReview(req(), env, { ...GOOD, slug: "nope" }, null)))[0] === 404);
