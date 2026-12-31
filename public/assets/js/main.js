@@ -2484,10 +2484,34 @@ function takePromoHandoff() {
   if ((checkoutForm.querySelector('[name="co_email"]')?.value || '').trim()) applyPromo();
 }
 
+// Closing a dialog puts focus back where it was when the dialog opened. Without
+// it focus fell to <body>, and a keyboard or screen-reader user was returned to
+// the top of the page each time they closed sign-in, checkout or settings.
+//
+// Function declarations with the state hung on one of them, not a `const`
+// beside them: these are called from handlers all over this file, and a
+// declaration is usable from every line of it.
+function rememberOpener(modal) {
+  if (!modal.hidden) return;                      // already open: keep the first
+  (rememberOpener.seen ||= new Map()).set(modal, document.activeElement);
+}
+function restoreOpener(modal) {
+  const el = rememberOpener.seen?.get(modal);
+  rememberOpener.seen?.delete(modal);
+  if (!el || el === document.body || !el.isConnected) return;
+  // Not into something that has since been hidden or made inert (the cart
+  // drawer closes behind checkout), and not out from under another dialog that
+  // opened in the meantime (the receipt, after a payment).
+  if (el.closest('[inert], [hidden]') || el.offsetParent === null) return;
+  if ([...document.querySelectorAll('.checkout-modal[aria-modal="true"]')].some((m) => !m.hidden)) return;
+  el.focus({ preventScroll: true });
+}
+
 function openCheckout(items = null) {
   if (!checkoutModal) return;
   buyNowItems = items;
   if (!checkoutItems().length) { buyNowItems = null; return; }
+  rememberOpener(checkoutModal);
   // A fresh attempt: undo the "Payment sent" state a failed confirmation leaves.
   if (!checkoutBusy) { paymentSent = false; setCheckoutBusy(false); }
   coClearAll();
@@ -2522,6 +2546,7 @@ function closeCheckout() {
   checkoutOverlay.hidden = true;
   checkoutModal.setAttribute('aria-hidden', 'true');
   document.body.style.overflow = '';
+  restoreOpener(checkoutModal);
   // Clear the override, or the NEXT checkout would silently charge for the
   // single item this one was for. Cleared on close rather than on success
   // because a cancelled or failed payment leaves the modal by this path too.
@@ -3199,6 +3224,7 @@ function openSettings() {
   const waBox = document.getElementById('setWaOffers');
   if (waBox) waBox.checked = Boolean(currentUser.wa_offers);
 
+  rememberOpener(settingsModal);
   settingsModal.hidden = false;
   settingsOverlay.hidden = false;
   settingsModal.setAttribute('aria-hidden', 'false');
@@ -3212,6 +3238,7 @@ function closeSettings() {
   settingsOverlay.hidden = true;
   settingsModal.setAttribute('aria-hidden', 'true');
   document.body.style.overflow = '';
+  restoreOpener(settingsModal);
 }
 
 document.getElementById('menuSettings')?.addEventListener('click', () => {
@@ -3271,6 +3298,7 @@ function openSignin() {
   siClear('si_email'); siClear('si_code');
   document.getElementById('siCodeForm').hidden = true;
   document.getElementById('siEmailForm').hidden = false;
+  rememberOpener(signinModal);
   signinModal.hidden = false;
   signinOverlay.hidden = false;
   signinModal.setAttribute('aria-hidden', 'false');
@@ -3285,6 +3313,7 @@ function closeSignin() {
   signinOverlay.hidden = true;
   signinModal.setAttribute('aria-hidden', 'true');
   document.body.style.overflow = '';
+  restoreOpener(signinModal);
 }
 
 document.getElementById('signinClose')?.addEventListener('click', closeSignin);

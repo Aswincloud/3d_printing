@@ -241,7 +241,8 @@ async function run(engine, engineName) {
     ok('Space on Share stays on the page', /index\.html/.test(p4.url()), p4.url());
 
     // An aria-modal dialog keeps Tab inside it, in both directions.
-    await p4.evaluate(() => openSignin()); await p4.waitForTimeout(200);
+    await p4.focus('#accountBtn'); await p4.keyboard.press('Enter'); await p4.waitForTimeout(200);
+    ok('the account button opens sign-in, focus on the email field', await active(p4) === 'siEmail', String(await active(p4)));
     const inModal = () => p4.evaluate(() => Boolean(document.activeElement?.closest('#signinModal')));
     let kept = await inModal();
     const stops = new Set();
@@ -252,6 +253,7 @@ async function run(engine, engineName) {
     ok('…and so does Shift+Tab', kept, String(await active(p4)));
     await p4.keyboard.press('Escape'); await p4.waitForTimeout(150);
     ok('Escape closes it', await p4.locator('#signinModal').isHidden());
+    ok('…and focus goes back to the button that opened it', await active(p4) === 'accountBtn', String(await active(p4)));
 
     // The receipt was the one dialog Escape did not close.
     await p4.evaluate(() => { for (const id of ['receiptModal', 'receiptOverlay']) document.getElementById(id).hidden = false; });
