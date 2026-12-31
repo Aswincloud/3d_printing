@@ -161,6 +161,17 @@ async function run(engine, engineName) {
   // ── and when that PUT fails, the homepage pushes it up rather than losing it ──
   s.failPuts = 1;
   await page.goto(BASE + '/p/spiderman', { waitUntil: 'load' }); await settle(page);
+  // While here: the photo zoom is a modal dialog, so Tab stays on it and
+  // closing it hands focus back to the photo that opened it.
+  {
+    const at = () => page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+    await page.focus('#pdpZoomOpen'); await page.keyboard.press('Enter'); await page.waitForTimeout(150);
+    ok('the zoom opens with focus on Close', await at() === 'pdpZoomClose', String(await at()));
+    await page.keyboard.press('Tab'); await page.keyboard.press('Tab'); await page.keyboard.press('Shift+Tab');
+    ok('Tab cannot leave the zoom', await at() === 'pdpZoomClose', String(await at()));
+    await page.keyboard.press('Escape'); await page.waitForTimeout(150);
+    ok('Escape closes it and returns focus to the photo', (await page.locator('#pdpZoom').isHidden()) && await at() === 'pdpZoomOpen', String(await at()));
+  }
   await page.click('#pdpAdd'); await settle(page);
   ok('a failed PUT leaves the mirror dirty', await dirty() === '1');
   ok('and the account still has the old cart', s.items.find((i) => i.product_id === 'p2')?.qty === 1, JSON.stringify(s.items));

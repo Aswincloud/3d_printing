@@ -212,7 +212,12 @@ zoom?.addEventListener('click', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && zoom && !zoom.hidden) closeZoom();
+  if (!zoom || zoom.hidden) return;
+  if (e.key === 'Escape') closeZoom();
+  // aria-modal says the page behind is out of reach; Tab used to walk straight
+  // into it, behind the photo. Close is the dialog's only control, so holding
+  // focus there is the whole of the containment.
+  if (e.key === 'Tab') { e.preventDefault(); el('pdpZoomClose')?.focus(); }
 });
 
 // ── quantity ──────────────────────────────────────────────────────
