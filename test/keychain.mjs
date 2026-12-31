@@ -180,5 +180,39 @@ section("the browser's design id matches the server's");
   for (const k of ["white", "black", "brown", "gold", "orange", "blue", "red", "green", "pink", "skin"]) ok(`colour ${k} offered in the designer`, js.includes(`${k}: [`));
 }
 
+section("the cart reads every design the server accepts");
+{
+  // The cart (main.js) decodes a design id for display. It once accepted only the
+  // four-field heart id, so the other nine styles were invisible in the cart and
+  // the checkout summary while the order still carried and charged them. Run the
+  // cart's own functions (lifted out of main.js) against the server's.
+  const js = readFileSync(new URL("../public/assets/js/main.js", import.meta.url), "utf8");
+  const src = js.slice(js.indexOf("function decodeDesign(id) {"), js.indexOf("function cartProduct(id) {"));
+  const cart = new Function(`${src}; return { decodeDesign, designTwoColour, designLabel };`)();
+  const { COLOURS } = await import("../src/keychain.js");
+  const cases = [];
+  for (const style of Object.keys(STYLES)) for (const font of Object.keys(FONTS)) {
+    cases.push({ text: "Priya", font, base: "blue", ink: "gold", style, accent: "pink" });
+    cases.push({ text: "Priya", font, base: "red", style });
+    cases.push({ text: "A&B", font, base: "white", style, accent: "skin" });
+  }
+  let seen = 0, priced = 0, labelled = 0, firstBad = "";
+  for (const c of cases) {
+    const v = validDesign(c);
+    const d = cart.decodeDesign(designId(v));
+    if (d && d.text === v.text && d.style === v.style) seen++; else firstBad ||= JSON.stringify(c);
+    if (d && (cart.designTwoColour(d) ? PRICE_TWO_PAISE : PRICE_ONE_PAISE) === designPrice(v)) priced++; else firstBad ||= JSON.stringify(c);
+    // The server's summary leads with the quoted text, which the cart line's
+    // name already carries; the rest must read the same.
+    if (d && `"${v.text}" · ${cart.designLabel(d)}` === designSummary(v)) labelled++;
+    else firstBad ||= `${d && cart.designLabel(d)} vs ${designSummary(v)}`;
+  }
+  ok(`the cart decodes every style and font (${cases.length} designs)`, seen === cases.length, firstBad);
+  ok("the cart shows the price the server will charge", priced === cases.length, firstBad);
+  ok("the cart describes a design the way the order does", labelled === cases.length, firstBad);
+  ok("every colour has a name in the cart", Object.keys(COLOURS).every((k) => src.includes(`${k}: '${COLOURS[k].name}'`)));
+  ok("junk ids decode to nothing", [ "kc~", "kc~!!!", "kc~" + Buffer.from("[1,2,3,4]").toString("base64url"), "kc~" + Buffer.from('["a","b","c"]').toString("base64url"), "kc~" + Buffer.from('{"a":1}').toString("base64url") ].every((id) => cart.decodeDesign(id) === null));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

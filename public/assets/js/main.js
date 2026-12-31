@@ -543,20 +543,45 @@ const isDesignLine = (id) => typeof id === 'string' && id.startsWith('kc~');
 // in a second colour ₹299 — PRICE_ONE/TWO in src/keychain.js). DISPLAY ONLY:
 // priceCart() decodes and validates the design and sets the real price.
 const KC_SLUG = 'custom-name-keychain';
+// A heart design is four fields; every other style adds [style, accent] — the
+// same two shapes designId() in src/keychain.js mints and parseDesign() accepts.
+// Accepting only four here hid every non-heart design from the cart, the badge
+// and the checkout summary while the order still carried (and charged) it.
 function decodeDesign(id) {
   try {
     const b = atob(id.slice(3).replace(/-/g, '+').replace(/_/g, '/'));
     const a = JSON.parse(new TextDecoder().decode(Uint8Array.from(b, (c) => c.charCodeAt(0))));
-    return Array.isArray(a) && a.length === 4 && typeof a[0] === 'string' ? { text: a[0], font: a[1], base: a[2], ink: a[3] } : null;
+    if (!Array.isArray(a) || (a.length !== 4 && a.length !== 6)) return null;
+    if (!a.every((v) => typeof v === 'string') || !a[0]) return null;
+    const base = a[2];
+    return { text: a[0], font: a[1], base, ink: a[3] || base, style: a[4] || 'heart', accent: a[5] || base };
   } catch { return null; }
+}
+// More than one colour — twoColour() in src/keychain.js: the text OR the accent
+// part differs from the base.
+const designTwoColour = (d) => d.ink !== d.base || d.accent !== d.base;
+// What tells two designs apart in the cart — designSummary() in src/keychain.js,
+// minus the text, which is already in the line's name.
+const KC_COLOURS = { white: 'White', black: 'Black', brown: 'Choco brown', gold: 'Gold', orange: 'Orange', blue: 'Blue', red: 'Red', green: 'Green', pink: 'Pink', skin: 'Skin' };
+const KC_FONTS = { script: 'Script', brush: 'Brush', hand: 'Handwritten', rounded: 'Rounded' };
+const KC_STYLES = { bubble: 'Bubble script', double: 'Double outline', topring: 'Script, ring on top', classic: 'Classic script', chunky: 'Chunky bubble', charm: 'Flower charm', initial: 'Big initial', shadow: 'Drop shadow', ribbon: 'Ribbon bow' };
+function designLabel(d) {
+  const col = (c) => KC_COLOURS[c] || c;
+  const parts = [];
+  if (!designTwoColour(d)) parts.push(col(d.base) + ', one colour');
+  else {
+    parts.push(col(d.base) + ' base');
+    if (d.ink !== d.base) parts.push(col(d.ink) + ' text');
+    if (d.accent !== d.base) parts.push(col(d.accent) + ' ' + (d.style === 'charm' ? 'flower' : d.style === 'ribbon' ? 'bow' : 'outline'));
+  }
+  return (KC_STYLES[d.style] ? KC_STYLES[d.style] + ' · ' : '') + (KC_FONTS[d.font] || d.font) + ' font · ' + parts.join(', ');
 }
 function cartProduct(id) {
   if (!isDesignLine(id)) return catalogue.find((c) => c.id === id);
   const base = catalogue.find((c) => c.slug === KC_SLUG);
   const d = decodeDesign(id);
   if (!base || !d) return undefined;
-  const two = d.ink && d.ink !== d.base;
-  return { ...base, id, name: base.name + ' — "' + d.text + '"', price_paise: two ? 29900 : 19900,
+  return { ...base, id, name: base.name + ' — "' + d.text + '"', price_paise: designTwoColour(d) ? 29900 : 19900,
            personalise_label: '', design: d };
 }
 const MAX_QTY = 100; // mirrors MAX_QTY in src/shop.js
@@ -2002,12 +2027,9 @@ function renderCart() {
     // A custom keychain: which font and colours, so two designs can be told apart.
     let designLine = null;
     if (p.design) {
-      const COL = { white: 'White', black: 'Black', brown: 'Choco brown', gold: 'Gold', orange: 'Orange', blue: 'Blue', red: 'Red', green: 'Green', pink: 'Pink', skin: 'Skin' };
-      const FON = { bold: 'Bold', classic: 'Classic', serif: 'Serif', rounded: 'Rounded' };
       designLine = document.createElement('div');
       designLine.className = 'cart-item-design';
-      designLine.textContent = (FON[p.design.font] || '') + ' font · ' +
-        (p.design.ink && p.design.ink !== p.design.base ? (COL[p.design.base] || '') + ' base, ' + (COL[p.design.ink] || '') + ' text' : (COL[p.design.base] || '') + ', one colour');
+      designLine.textContent = designLabel(p.design);
     }
 
     const price = document.createElement('div');
@@ -2374,7 +2396,14 @@ checkoutForm?.querySelector('[name="co_promo"]')?.addEventListener('input', () =
 //
 // null = normal checkout, charge the cart.
 let buyNowItems = null;
-const checkoutItems = () => buyNowItems || readCart();
+//
+// The cart branch sends only the lines the summary SHOWS. The drawer hides (and
+// deliberately keeps in storage) a line whose product has left the catalogue;
+// sending it anyway made the server refuse the whole basket for an item the
+// customer could neither see nor remove. With no catalogue loaded nothing can be
+// resolved, so the cart goes as it is and the server decides.
+const checkoutItems = () => buyNowItems
+  || (catalogue.length ? readCart().filter((it) => cartProduct(it.id)) : readCart());
 
 // ── the buy-now handoff from a product page ───────────────────────
 //
