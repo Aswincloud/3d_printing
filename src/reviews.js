@@ -116,10 +116,20 @@ export async function submitReview(request, env, body, ctx) {
   const t = now();
   // From the session only, and only ever stored masked.
   const emailMasked = user ? maskEmail(user.email) : "";
-  await env.DB.prepare(
+  // The hourly cap again, this time INSIDE the insert. The count above is read
+  // before anything is written, so posts arriving together all read the same
+  // number and all passed it; here the count and the write are one statement,
+  // and the one that would be the sixth inserts nothing. (No address, no cap —
+  // as above.)
+  const ins = await env.DB.prepare(
     `INSERT INTO reviews (id, product_id, rating, name, body, verified, user_id, order_id, source, source_note, ip_hash, email_masked, created_at)
-     VALUES (?,?,?,?,?,?,?,?, 'site', '', ?, ?, ?)`
-  ).bind(id, product.id, c.rating, c.name, c.body, orderId ? 1 : 0, user?.id || null, orderId, ipHash, emailMasked, t).run();
+     SELECT ?,?,?,?,?,?,?,?, 'site', '', ?, ?, ?
+      WHERE ? = '' OR (SELECT COUNT(*) FROM reviews WHERE ip_hash = ? AND created_at > ?) < ?`
+  ).bind(id, product.id, c.rating, c.name, c.body, orderId ? 1 : 0, user?.id || null, orderId, ipHash, emailMasked, t,
+         ipHash, ipHash, t - 60 * 60 * 1000, REVIEW_LIMITS.perIpPerHour).run();
+  if (ins.meta && ins.meta.changes === 0) {
+    return bad("Too many reviews from this connection — please try again later.", 429);
+  }
 
   const mail = notifyOwner(env, { product, review: { ...c, verified: Boolean(orderId) } });
   if (ctx?.waitUntil) ctx.waitUntil(mail); else await mail;

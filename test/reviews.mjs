@@ -38,6 +38,11 @@ function envWith({ orders = [], reviews = [], session = null } = {}) {
       const owner = s.includes("'owner'");
       const r = owner ? { id: a[0], product_id: a[1], rating: a[2], name: a[3], body: a[4], verified: 0, user_id: null, order_id: null, source: "owner", source_note: a[5], ip_hash: "", email_masked: "", created_at: a[6] }
                       : { id: a[0], product_id: a[1], rating: a[2], name: a[3], body: a[4], verified: a[5], user_id: a[6], order_id: a[7], source: "site", source_note: "", ip_hash: a[8], email_masked: a[9], created_at: a[10] };
+      // The public insert carries its own cap; honour it only if the SQL says so.
+      if (!owner && /WHERE \? = '' OR \(SELECT COUNT\(\*\) FROM reviews WHERE ip_hash = \? AND created_at > \?\) < \?/.test(s)) {
+        const [none, hash, since, cap] = a.slice(11);
+        if (none !== "" && db.reviews.filter((x) => x.ip_hash === hash && x.created_at > since).length >= cap) return { meta: { changes: 0 } };
+      }
       db.reviews.push(r); return { meta: { changes: 1 } };
     }
     if (s.startsWith("SELECT id, rating, name, body, verified, source, source_note, email_masked, created_at FROM reviews WHERE product_id = ?")) return { results: db.reviews.filter((r) => r.product_id === a[0]).sort((x, y) => y.created_at - x.created_at) };
@@ -128,8 +133,17 @@ section("spam");
   ok("another IP is unaffected", (await read(await submitReview(req("8.8.8.8"), env, GOOD, null)))[0] === 201);
 }
 {
-  // That cap is read before the insert, so simultaneous posts all see the same
-  // count. The edge limiter is what bounds a burst — exercised for real here.
+  // Posts arriving together all read the count before any of them has written.
+  // The cap therefore has to hold inside the insert itself.
+  const env = envWith();
+  const burst = await Promise.all(Array.from({ length: 40 }, (_, i) =>
+    submitReview(req("7.7.7.7"), env, { ...GOOD, body: GOOD.body + " " + i }, null).then((r) => r.status)));
+  ok("40 at once from one IP: five stored", env._db.reviews.length === 5, String(env._db.reviews.length));
+  ok("…five answered 201, the rest 429", burst.filter((c) => c === 201).length === 5 && burst.filter((c) => c === 429).length === 35, burst.join());
+  ok("…and the owner is emailed five times, not forty", env._mails.length === 5, String(env._mails.length));
+}
+{
+  // The edge limiter in front of it, exercised for real.
   const { rateLimit } = await import("../src/security.js");
   const seen = [];
   const env = { RL_QUOTE: { limit: async ({ key }) => { seen.push(key); return { success: seen.length <= 6 }; } } };
